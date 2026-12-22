@@ -1,5 +1,56 @@
 # SiRUP — Sanding RKA & RUP
 
+Repo ini berisi dua userscript. Pilih sesuai alamat SiRUP yang dipakai:
+
+| Skrip | Untuk | Pasang |
+|---|---|---|
+| **SYNC RKA** (`sirup_baru_sanding.user.js`) | SiRUP baru, `pengadaan.inaproc.id/sirup` | [Pasang](https://cdn.jsdelivr.net/gh/Fakhry-Glob/sirup-sanding-rka-rup@master/sirup_baru_sanding.user.js) |
+| Ekspor Sanding (`sirup_exporter.user.js`) | SiRUP lama, `sirup.inaproc.id` | [Pasang](https://cdn.jsdelivr.net/gh/Fakhry-Glob/sirup-sanding-rka-rup@master/sirup_exporter.user.js) |
+
+---
+
+# SYNC RKA untuk SiRUP baru
+
+Jendela melayang di SiRUP baru: file RKA-K/L atau FA Detail SAKTI di kiri, paket RUP di kanan.
+Arahkan kursor ke baris anggaran, dan hanya paket yang terkait yang ditampilkan beserta usulannya.
+
+## Pasang
+
+1. Pasang [Tampermonkey](https://www.tampermonkey.net/). Di Chrome, buka `chrome://extensions`, pilih
+   Tampermonkey, lalu aktifkan **Izinkan skrip pengguna** (*Allow user scripts*).
+2. Buka [tautan pemasangan SYNC RKA](https://cdn.jsdelivr.net/gh/Fakhry-Glob/sirup-sanding-rka-rup@master/sirup_baru_sanding.user.js)
+   dan klik **Install**.
+3. Login ke `pengadaan.inaproc.id/sirup`, lalu klik tombol **SYNC RKA**.
+
+## Pembaruan otomatis
+
+Tampermonkey memeriksa versi baru sekali sehari dan memasangnya sendiri. Untuk memeriksa saat itu juga: ikon
+Tampermonkey → **Utilities** → *Check for userscript updates*. Muat ulang halaman SiRUP setelah versinya berganti.
+
+Pembaruan otomatis berhenti bila skrip pernah diedit sendiri di editor Tampermonkey. Buka lagi tautan pemasangan
+di atas untuk mengembalikannya. Versi 4.5.0 ke bawah belum punya alamat pembaruan, jadi perlu dipasang ulang
+sekali lewat tautan itu.
+
+## Yang perlu diketahui
+
+- File RKA dibaca di browser dan tidak diunggah ke mana pun. Skrip memakai sesi login yang sedang berjalan.
+- Tidak ada yang berubah di SiRUP sebelum pengguna menekan **Simpan ke SiRUP** pada layar sebelum → sesudah.
+- Hasil revisi berstatus Final Draft dan masih harus diumumkan KPA di SiRUP.
+- Paket baru dari RKA: daftar dan Excel untuk semua akun, simpan sebagai Draft hanya untuk PPK.
+- Listrik, telepon, dan air ditandai pengadaan atau non-pengadaan menurut pilihan PPK, tersimpan per satker di browser.
+- Usulan bisa keliru, terutama usulan batal. Keputusan tetap pada PPK dan KPA.
+- Status uji: revisi satu ke satu sudah pernah disimpan di SiRUP. Pembatalan dan pembuatan paket baru belum.
+
+## Merilis versi baru
+
+Ubah bagiannya di `src/`, naikkan `@version` dan `APP_VERSION` di `src/s1_header.js`, jalankan
+`python src/build.py`, lalu push ke `master`. Workflow *Rilis ke jsDelivr* menyegarkan jsDelivr dan gagal bila versi
+barunya belum tayang.
+
+---
+
+# Ekspor Sanding untuk SiRUP lama
+
 Userscript untuk menarik data **RKA** dan **RUP** langsung dari
 [sirup.inaproc.id](https://sirup.inaproc.id) lalu mengekspornya menjadi satu file
 Excel penyandingan: berapa pagu yang wajib diumumkan, berapa yang sudah masuk RUP,

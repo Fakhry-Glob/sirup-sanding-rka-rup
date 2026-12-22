@@ -1,0 +1,3 @@
+# Isi file harus sama persis di GitHub, jsDelivr, dan komputer pengembang.
+*.user.js -text
+src/*.js  -text

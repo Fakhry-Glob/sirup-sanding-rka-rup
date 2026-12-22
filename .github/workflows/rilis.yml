@@ -1,0 +1,39 @@
+name: Rilis ke jsDelivr
+
+# Tampermonkey menarik pembaruan dari jsDelivr, dan jsDelivr menyimpan salinan branch sampai 12 jam.
+# Setiap push ke master, salinan itu disegarkan lalu diperiksa bahwa versi barunya benar-benar tayang.
+on:
+  push:
+    branches: [master]
+    paths: ['*.user.js', 'src/**', '.github/workflows/rilis.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rilis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Periksa skrip
+        run: |
+          python3 src/build.py --cek
+          for f in *.user.js; do node --check "$f"; done
+      - name: Segarkan jsDelivr dan pastikan versinya tayang
+        run: |
+          gagal=0
+          for f in *.user.js; do
+            versi=$(grep -m1 -oP '^// @version\s+\K\S+' "$f")
+            tayang=''
+            for i in $(seq 1 10); do
+              curl -sf "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@master/$f" > /dev/null || true
+              sleep 15
+              tayang=$(curl -sf "https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@master/$f" | grep -m1 -oP '^// @version\s+\K\S+' || true)
+              [ "$tayang" = "$versi" ] && break
+            done
+            echo "$f: repo $versi, jsDelivr ${tayang:-tidak terbaca}"
+            [ "$tayang" = "$versi" ] || gagal=1
+          done
+          exit $gagal
