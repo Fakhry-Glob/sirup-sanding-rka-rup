@@ -16,17 +16,19 @@
     const MAKS_TEKS = 255;                    // batas volume dan alasan di formulir SiRUP
 
     // SiRUP membuka "Buat Paket" hanya untuk PPK dan Admin RUP, dan menutupnya bila input
-    // tahun itu dikunci atau satkernya memakai RUP integrasi. '' = boleh.
+    // tahun itu dikunci atau satkernya memakai RUP integrasi. tutup '' = boleh menyimpan.
+    // KPA tidak mendapat "Buat Paket"; ia memakai revisi satu ke banyak atau menitipkan isiannya ke PPK (titip).
     async function aksesBuat(tahun) {
         const n = await gql(Q_AKSES, { input: Number(tahun) }, 'rupUserContext');
-        const peran = String(n.realRole || '');
+        const peran = jenisPeran(n.realRole);
         const ia = n.inputAccess || {};
-        if (/^ADMIN_?RUP/i.test(peran)) return 'Akun Admin RUP harus memilih PPK untuk setiap paket, dan pilihan itu hanya ada di formulir SiRUP. Unduh daftarnya, lalu buat paketnya di SiRUP.';
-        if (!/^PPK/i.test(peran)) return `SiRUP hanya membuka pembuatan paket untuk PPK dan Admin RUP, sedangkan akun ini ${peran || 'tidak terbaca perannya'}. Unduh daftarnya untuk PPK, atau minta PPK membuka tool ini dengan akunnya.`;
-        if (ia.__typename !== 'InputAccess') return 'Izin input RUP tahun ini tidak terbaca dari SiRUP.';
-        if (ia.isLocked) return `Input RUP TA ${tahun} sedang dikunci di SiRUP.`;
-        if (ia.isSatkerIntegrasi) return 'Satker ini memakai RUP integrasi, jadi paket tidak dibuat manual di SiRUP.';
-        return '';
+        const tolak = (tutup) => ({ tutup, titip: false });
+        if (peran === 'ADMIN_RUP') return tolak('Akun Admin RUP harus memilih PPK untuk setiap paket, dan pilihan itu hanya ada di formulir SiRUP. Unduh daftarnya, lalu buat paketnya di SiRUP.');
+        if (peran !== 'PPK' && peran !== 'KPA') return tolak(`SiRUP hanya membuka pembuatan paket untuk PPK dan Admin RUP, sedangkan akun ini ${n.realRole || 'tidak terbaca perannya'}. Unduh daftarnya untuk PPK, atau minta PPK membuka tool ini dengan akunnya.`);
+        if (ia.__typename !== 'InputAccess') return tolak('Izin input RUP tahun ini tidak terbaca dari SiRUP.');
+        if (ia.isLocked) return tolak(`Input RUP TA ${tahun} sedang dikunci di SiRUP.`);
+        if (ia.isSatkerIntegrasi) return tolak('Satker ini memakai RUP integrasi, jadi paket tidak dibuat manual di SiRUP.');
+        return { tutup: '', titip: peran === 'KPA' };
     }
 
     let acuanCache = null;                    // { tahun, data }
@@ -52,6 +54,27 @@
         data.apbn = apbn[0].id;
         acuanCache = { tahun, data };
         return data;
+    }
+
+    // Pagu terpakai tiap komponen menurut SiRUP dikurangi paket yang terlihat oleh akun ini.
+    // Lebih = ada paket yang tidak terlihat, misalnya Draft milik PPK lain. Hasil: Map kode → rupiah.
+    function paguTakTerlihat(acuan, pk) {
+        const kode5 = (x) => String(x.kode || '').trim();
+        const nodeDi = new Map(), jumlah = new Map(), ragu = new Set(), hasil = new Map();
+        const tambah = (id, rp) => jumlah.set(id, (jumlah.get(id) || 0) + rp);
+        acuan.komponen.forEach(k => nodeDi.set(kode5(k), (nodeDi.get(kode5(k)) || []).concat(String(k.id))));
+        pk.forEach(p => p.lines.forEach(l => {
+            const k5 = l.segs.slice(0, 5).join('.'), node = nodeDi.get(k5) || [];
+            if (l.pkkrId) tambah(l.pkkrId, l.pagu);
+            else if (node.length === 1) tambah(node[0], l.pagu);
+            else ragu.add(k5);
+        }));
+        for (const k of acuan.komponen) {
+            if (k.totalPagu == null || k.sisaPagu == null || ragu.has(kode5(k))) continue;
+            const rp = Number(k.totalPagu) - Number(k.sisaPagu) - (jumlah.get(String(k.id)) || 0);
+            if (rp > 1) hasil.set(kode5(k), (hasil.get(kode5(k)) || 0) + rp);
+        }
+        return hasil;
     }
 
     // Kode sumber dana RKA (RM, PNP, BLU, …) → pilihan "Asal Dana" SiRUP; namanya memuat kode itu dalam kurung.
@@ -181,9 +204,10 @@
     async function pastikanDaftarSama() {
         const sort = { field: 'AUDITUPDATE', direction: 'DESCENDING' };
         const input = { filter: { tahunAnggaran: ctx.tahun }, sort };
-        const [a, b] = await Promise.all([gqlAllPages(Q.listPenyedia, 'rupKelolaPaketPenyedia', input, PER_PAGE_PAKET),
-                                          gqlAllPages(Q.listSwakelola, 'rupKelolaPaketSwakelola', input, PER_PAGE_PAKET)]);
-        const baru = a.concat(b).filter(x => x.aktif !== false && !state.idAda.has(String(x.id)));
+        const [a, b, c] = await Promise.all([gqlAllPages(Q.listPenyedia, 'rupKelolaPaketPenyedia', input, PER_PAGE_PAKET),
+                                             gqlAllPages(Q.listSwakelola, 'rupKelolaPaketSwakelola', input, PER_PAGE_PAKET),
+                                             daftarPublik(ctx.tahun)]);
+        const baru = a.concat(b, c.map(q => q.x)).filter(x => x.aktif !== false && !state.idAda.has(String(x.id)) && !state.idLain.has(String(x.id)));
         if (baru.length) throw new Error(`Ada ${baru.length} paket di SiRUP yang belum ada di daftar tool (${baru.slice(0, 3).map(x => x.id).join(', ')}). Belum ada yang disimpan. Tekan "Baca ulang" supaya tidak membuat paket ganda.`);
     }
 
@@ -195,8 +219,9 @@
         if (h) throw belum(h);
         let input;
         try {
-            const tutup = await aksesBuat(ctx.tahun);
-            if (tutup) throw new Error(tutup);
+            await pastikanAkun();
+            const akses = await aksesBuat(ctx.tahun);
+            if (akses.tutup || akses.titip) throw new Error(akses.tutup || 'Akun KPA tidak bisa membuat paket di SiRUP. Unduh berkasnya untuk disimpan PPK.');
             await pastikanDaftarSama();
             const k = komponenBaru(await muatAcuan(ctx.tahun), u.key);
             if (k.err) throw new Error(k.err);
@@ -207,7 +232,73 @@
         const id = String(res.id);
         state.idAda.add(id);
         return { id, msg: `Tersimpan sebagai paket ${id}, pagu ${rpTxt(res.totalPagu != null ? res.totalPagu : u.pagu)}, status ${namaStatus(res.status)}. ` +
-                          'Lanjutkan di SiRUP: periksa isinya, finalkan, lalu umumkan.' };
+                          'Lanjutkan di SiRUP: periksa isinya dan finalkan; setelah itu KPA yang mengumumkan.' };
+    }
+
+    // ─── KPA: paket baru lewat revisi satu ke banyak ─────────────────────────
+    // KPA tidak mendapat "Buat Paket", tetapi boleh merevisi satu paket terumumkan menjadi
+    // beberapa paket, dan di formulir itu komponen, MAK, dan pagu tiap paket bebas diisi.
+    // Paket pertama selalu paket induk tanpa perubahan (di SiRUP: "penerus identik");
+    // usulan menjadi paket kedua dan seterusnya. Kode RUP induk berganti.
+    const Q_REALISASI = 'query RupPaketRealization($input: PaketRealizationInput!) { rupPaketRealization(input: $input) { __typename ' +
+        '... on PaketRealization { isValidationEnabled isAvailable unavailableMessage isUsed summary realizationValue } ' + GENERIC + ' } }';
+
+    // Paket yang bisa jadi induk, komponen yang sama dengan usulan lebih dulu.
+    function calonInduk(daftar) {
+        const k5 = (segs) => segs.slice(0, 5).join('.');
+        const mau = new Set(daftar.map(u => k5(u.key.split('.'))));
+        const bisa = state.rup.filter(p => p.jenis === 'PENYEDIA' && !p.milikLain && !p.detailError && !sync.nwKunci.has('induk:' + p.id) && p.lines.length &&
+            p.lines.every(l => l.pagu >= 1 && l.pkkrId && /\.[A-Za-z0-9]{2}\.\d{6}$/.test(String(l.mak || ''))));
+        const rec = (p) => { const r = state.analysis && state.analysis.pkg.get(p.id); return r ? r.rec : ''; };
+        const urut = (a, b) => (rec(a) === 'TETAP' ? 0 : 1) - (rec(b) === 'TETAP' ? 0 : 1) || a.total - b.total;
+        const sama = bisa.filter(p => p.lines.some(l => mau.has(k5(l.segs)))).sort(urut);
+        return { sama, lain: bisa.filter(p => !sama.includes(p)).sort(urut) };
+    }
+
+    // Boleh tidaknya paket ini jadi induk, ditanyakan langsung ke SiRUP. Hasil: isian induknya.
+    async function periksaInduk(p) {
+        state.pilihan.delete(p.id);
+        const [pil, nyata, f] = await Promise.all([ensurePilihan(p),
+            gql(Q_REALISASI, { input: { paketId: String(p.id), tahunAnggaran: Number(p.tahun), jenisPaket: 'PENYEDIA' } }, 'rupPaketRealization'), formTerbaru(p)]);
+        const tutup = pil.canRevise === false ? pil.validationMessage || 'Paket ini tidak bisa direvisi di SiRUP.' : pil.isMultiYears ? 'Paket tahun jamak tidak bisa jadi induk.' : blockedReason(pil, 'SATU_KE_BANYAK');
+        if (tutup) throw new Error(tutup);
+        if (nyata.isUsed) throw new Error(`Paket ini sudah punya transaksi (${nyata.summary || 'realisasi ' + rpTxt(nyata.realizationValue)}). Pilih induk lain.`);
+        periksaBaris(f.sumberDana);
+        return f;
+    }
+
+    async function pecahInduk(p, daftar, alasan, ev) {
+        const belum = (m) => Object.assign(new Error(m), { pasti: true });
+        let input;
+        try {
+            if (!String(alasan || '').trim()) throw new Error('Alasan revisi wajib diisi.');
+            if (!daftar.length) throw new Error('Pilih paling sedikit satu usulan.');
+            for (const { u, f } of daftar) {
+                const kurang = kurangnya(f), h = halangan(u, f);
+                if (kurang.length || h) throw new Error(`${f.namaPaket}: ${h || 'lengkapi dulu ' + kurang.join(', ')}.`);
+            }
+            await pastikanAkun(true);
+            const akses = await aksesBuat(ctx.tahun);
+            if (akses.tutup || !akses.titip) throw new Error(akses.tutup || 'Jalur ini hanya untuk akun KPA.');
+            await pastikanDaftarSama();
+            const acuan = await muatAcuan(ctx.tahun);
+            for (const { u, f } of daftar) {
+                const k = komponenBaru(acuan, u.key);
+                if (k.err || !k.opsi.some(x => x.id === f.sumberDana[0].komponen)) throw new Error(k.err || `${f.namaPaket}: komponen PKKR yang dipilih tidak ada lagi di SiRUP. Tekan "Baca ulang".`);
+            }
+            const induk = await periksaInduk(p);
+            input = { paketId: String(p.id), tahunAnggaran: Number(p.tahun), alasan: String(alasan).trim(), pakets: [induk].concat(daftar.map(x => x.f)).map(reviseInputFromForm) };
+        } catch (e) { throw belum(e.message); }
+        const res = await sendMutation('RupRevisePaketPenyediaSatuKeBanyak', { input, withRealization: true }, ev);
+        const hasil = res.pakets || [], ids = hasil.map(x => String((x && x.paketId) || ''));
+        if (ids.length !== input.pakets.length || new Set(ids).size !== ids.length || ids.some(x => !x)) {
+            throw new Error(`SiRUP menerima revisi paket ${p.id}, tetapi balasannya memuat ${ids.filter(Boolean).length} dari ${input.pakets.length} paket. Periksa di SiRUP, lalu tekan "Baca ulang" sebelum mencoba lagi.`);
+        }
+        ids.forEach(x => state.idAda.add(x));
+        const ingat = typeof res.announceReminder === 'string' ? res.announceReminder.trim() : '';
+        const semuaUmum = hasil.every(x => Number(x.status) === 3);
+        return { ids, msg: `Tersimpan. Paket ${p.id} menjadi ${ids.length} paket: ${hasil.map(x => `${x.paketId} (${namaStatus(x.status)})`).join(', ')}.` +
+            (semuaUmum ? '' : ` Umumkan ${ids.length} paket itu di SiRUP; sebelum itu belum ada yang terumumkan.`) + (ingat ? ' ' + ingat : '') };
     }
 
     // Paket Draft dan yang sedang direvisi: belum terumumkan, tetapi kebutuhannya sudah disiapkan.

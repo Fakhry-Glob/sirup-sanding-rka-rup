@@ -1,11 +1,11 @@
 
     // ─── Tab "Paket baru": usulan dari RKA ───────────────────────────────────
-    // Semua peran bisa melihat dan mengunduh usulannya. Formulir isian dan tombol
-    // "Simpan ke SiRUP" hanya muncul bila SiRUP mengizinkan akun ini membuat paket.
+    // Semua peran bisa melihat dan mengunduh usulannya. PPK mengisi dan menyimpan sebagai Draft;
+    // KPA mengisi, lalu menyimpannya lewat revisi satu ke banyak atau menitipkan berkasnya ke PPK.
     const JADWAL_KOSONG = () => ({ jadwalPemilihan: { awal: '', akhir: '' }, jadwalKontrak: { awal: '', akhir: '' }, jadwalPemanfaatan: { awal: '', akhir: '' } });
     Object.assign(sync, {
         nw: null, nwLoading: false, nwErr: '', nwProgress: '', nwBusy: false, nwBuka: '', nwYakin: false, nwMsg: '', nwBad: false,
-        nwCara: new Map(), nwIsi: new Map(), nwKunci: new Set(), nwJadi: [], nwJadwal: JADWAL_KOSONG(), nwCari: ''
+        nwCara: new Map(), nwBerkas: null, nwIsi: new Map(), nwKunci: new Set(), nwJadi: [], nwJadwal: JADWAL_KOSONG(), nwCari: '', nwInduk: null, nwIndukJadi: ''
     });
 
     function nwTahunSalah() {
@@ -24,6 +24,17 @@
         const pk = state.rup.concat(state.belum, n.draf);
         n.rup = state.rup; n.belum = state.belum;
         n.hasil = cariPaketBaru(state.rka, analyze(state.rka, pk), pk, sync.nwCara);
+        n.hasil.takTerlihat = n.acuan ? paguTakTerlihat(n.acuan, pk) : new Map();
+        n.hasil.luar = [];
+        if (n.acuan && jenisPeran(ctx.role) === 'PPK') {
+            const milik = new Set(n.acuan.komponen.map(k => String(k.kode || '').trim()));
+            const di = (x) => milik.has(x.key.split('.').slice(0, 5).join('.'));
+            n.hasil.luar = n.hasil.usulan.filter(u => !di(u));
+            n.hasil.usulan = n.hasil.usulan.filter(di);
+            n.hasil.cek = n.hasil.cek.filter(di);
+            n.hasil.total = n.hasil.usulan.reduce((t, u) => t + u.pagu, 0);
+            n.hasil.totalCek = n.hasil.cek.reduce((t, c) => t + c.pagu, 0);
+        }
         if (sync.nwBuka && !n.hasil.usulan.some(u => u.id === sync.nwBuka)) { sync.nwBuka = ''; sync.nwYakin = false; }
     }
 
@@ -31,14 +42,14 @@
         if (nwTahunSalah() || state.rupLoading) { sync.nwErr = ''; renderSync(); return; }
         if (sync.nwLoading) return;
         if (!force && nwSegar()) { if (sync.nw.rup !== state.rup || sync.nw.belum !== state.belum) nwHitung(); renderSync(); return; }
-        if (sync.nw && sync.nw.rka !== state.rka) { sync.nwIsi.clear(); sync.nwCara.clear(); sync.nwBuka = ''; }
+        if (sync.nw && sync.nw.rka !== state.rka) { sync.nwIsi.clear(); sync.nwCara.clear(); sync.nwBuka = ''; sync.nwBerkas = null; sync.nwInduk = null; sync.nwIndukJadi = ''; }
         const lain = state.lain, rka = state.rka, tahun = ctx.tahun;
         sync.nwLoading = true; sync.nwErr = ''; sync.nwMsg = ''; sync.nwBad = false; sync.nwYakin = false;
         sync.nwProgress = lain.length ? `Membaca ${lain.length} paket Draft supaya tidak diusulkan lagi…` : 'Menyusun usulan…';
         renderSync();
         try {
-            const [draf, tutup] = await Promise.all([muatDraf(), aksesBuat(tahun)]);
-            const nw = { tahun, rka, lain, draf, tutup, acuan: null, hasil: null };
+            const [draf, { tutup, titip }] = await Promise.all([muatDraf(), aksesBuat(tahun)]);
+            const nw = { tahun, rka, lain, draf, tutup, titip, acuan: null, hasil: null };
             if (!tutup) nw.acuan = await muatAcuan(tahun);
             if (rka === state.rka && tahun === ctx.tahun && lain === state.lain) { sync.nw = nw; nwHitung(); }
         } catch (e) { sync.nwErr = e.message; }
@@ -50,7 +61,7 @@
 
     // Daftar paket di SiRUP dibaca ulang dari awal; setelah itu kunci paket yang hasilnya tidak pasti dibuka.
     function nwBacaUlang() {
-        sync.nw = null; acuanCache = null; sync.nwKunci.clear(); sync.nwBuka = ''; sync.nwYakin = false; sync.nwMsg = '';
+        sync.nw = null; acuanCache = null; sync.nwKunci.clear(); sync.nwInduk = null; sync.nwIndukJadi = ''; sync.nwBuka = ''; sync.nwYakin = false; sync.nwMsg = '';
         renderSync();
         loadRupFor(ctx.tahun);
     }
@@ -114,7 +125,7 @@
             '<div class="nw-cs lebar">' + c('produkDalamNegeri', 'Produk dalam negeri', f.produkDalamNegeri) + c('usahaKecilKoperasi', 'Usaha kecil/koperasi', f.usahaKecilKoperasi) +
             c('isPraDipa', 'Pra-DIPA', f.isPraDipa) + '</div>' +
             (f.usahaKecilKoperasi ? '' : t('alasanUsahaKecil', 'Alasan bukan usaha kecil/koperasi', f.alasanUsahaKecil, { lebar: true, maks: MAKS_TEKS })) + '</div>' +
-            `<p class="sy-note">Lokasi dicontoh dari paket ${esc(f._contoh)}. Jadwal yang Anda isi dipakai juga sebagai isian awal paket berikutnya. ` +
+            `<p class="sy-note">${f._berkas ? 'Isian ini dari berkas KPA; pagu dan MAK-nya dari file RKA.' : `Lokasi dicontoh dari paket ${esc(f._contoh)}.`} Jadwal yang Anda isi dipakai juga sebagai isian awal paket berikutnya. ` +
             'Aspek pengadaan berkelanjutan tidak dicentang; ubah di SiRUP bila perlu.</p>';
     }
 
@@ -133,7 +144,7 @@
             '</tbody></table>' +
             (k.sisa != null && k.sisa < u.pagu
                 ? `<p class="sy-warn">Sisa pagu komponen ini di PKKR SiRUP ${rpTxt(k.sisa)}, lebih kecil dari pagu paket. SiRUP bisa menolaknya; sesuaikan dulu lewat tab PKKR.</p>` : '') +
-            `<p class="sy-warn">Simpan paket ini ke SiRUP sebagai Draft atas nama akun yang sedang login${ctx.role ? ' (' + esc(ctx.role) + ')' : ''}? Draft belum diumumkan dan masih bisa diubah atau dihapus di SiRUP.</p>`;
+            `<p class="sy-warn">Simpan paket ini ke SiRUP sebagai Draft atas nama akun yang sedang login${ctx.role ? ' (' + esc(namaPeran(ctx.role)) + ')' : ''}? Draft belum diumumkan dan masih bisa diubah atau dihapus di SiRUP.</p>`;
     }
 
     function nwKakiForm(u) {
@@ -143,6 +154,10 @@
                 `<button type="button" class="srx-btn" data-sync="nw-back"${sync.nwBusy ? ' disabled' : ''}>Kembali</button>`;
         }
         const kurang = kurangnya(f), h = halangan(u, f);
+        if (sync.nw.titip) {
+            return `<button type="button" class="srx-btn primary" data-sync="nw-open" data-id="${esc(u.id)}">Selesai</button>` +
+                `<span class="nw-kurang${h ? ' bad' : ''}">${esc(h || (kurang.length ? 'Belum lengkap: ' + kurang.join(', ') : 'Lengkap'))}</span>`;
+        }
         return `<button type="button" class="srx-btn primary" data-sync="nw-apply"${kurang.length || h ? ' disabled' : ''}>Terapkan</button>` +
             `<span class="nw-kurang${h ? ' bad' : ''}">${esc(h || (kurang.length ? 'Belum lengkap: ' + kurang.join(', ') : 'Lengkap'))}</span>`;
     }
@@ -153,10 +168,12 @@
         if (u.cara === 'item' ? n.hasil.usulan.filter(x => x.key === u.key && x.akun === u.akun).length > 1 : u.bisaPecah) {
             ket.push(`<button type="button" class="srx-link" data-sync="nw-cara" data-key="${esc(u.key)}" data-cara="${u.cara === 'item' ? 'akun' : 'item'}">${u.cara === 'item' ? 'gabung satu akun' : 'jadikan per item'}</button>`);
         }
+        if (f && n.titip && !kurangnya(f).length) ket.push('siap');
+        if (f && f._berkas) ket.push('diisi dari berkas KPA');
         const tahan = u.tunda.length ? `Kerjakan dulu revisi paket ${u.tunda.slice(0, 3).join(', ')} di akun ini; sebelum itu akunnya lewat pagu.` : kunci ? 'Hasil penyimpanan terakhir tidak pasti. Tekan "Baca ulang" sebelum mencoba lagi.' : '';
         let h = `<tr class="nw-r${buka ? ' is-on' : ''}" data-nwkey="${esc(u.key)}"><td class="nm" title="${esc(u.uraian)}"><b>${esc(f ? f.namaPaket : u.nama)}</b>${ket.length ? `<div class="nw-ket">${ket.join(' · ')}</div>` : ''}` +
             `${tahan ? `<div class="nw-tahan">${esc(tahan)}</div>` : ''}</td><td class="code" title="${esc(u.key)}">${esc(shortMak(u.key))}${u.dana ? `<div class="nw-ket">${esc(u.dana)}</div>` : ''}</td><td>${rpTxt(u.pagu)}</td>` +
-            (n.tutup ? '' : `<td><button type="button" class="srx-act${buka ? '' : ' is-rec'}" data-sync="nw-open" data-id="${esc(u.id)}" aria-expanded="${buka}"${tahan || sync.nwBusy ? ' disabled' : ''}>${buka ? 'Tutup' : 'Isi &amp; simpan'}</button></td>`) + '</tr>';
+            (n.tutup ? '' : `<td><button type="button" class="srx-act${buka ? '' : ' is-rec'}" data-sync="nw-open" data-id="${esc(u.id)}" aria-expanded="${buka}"${tahan || sync.nwBusy ? ' disabled' : ''}>${buka ? 'Tutup' : n.titip ? 'Isi' : 'Isi &amp; simpan'}</button></td>`) + '</tr>';
         if (buka && !n.tutup) {
             h += `<tr class="nw-isi"><td colspan="4"><div data-nw-form="1">` + (!f ? (sync.nwMsg ? '' : '<p class="sy-status">Menyiapkan isian…</p>')
                 : (sync.nwYakin ? nwYakinHtml(u, f, n.acuan) : nwFormHtml(u, f, n.acuan))) +
@@ -175,28 +192,49 @@
         const n = sync.nw;
         if (!n || !n.hasil) return '';
         const H = n.hasil;
-        const hitung = [`${state.rup.length} terumumkan`, state.belum.length ? `${state.belum.length} Final Draft` : '', n.draf.length ? `${n.draf.length} Draft atau sedang direvisi` : ''].filter(Boolean).join(', ');
+        if (state.lainGagal) return `<p class="sy-block">Daftar publik paket satker, termasuk milik PPK lain, gagal dibaca (${esc(state.lainGagal)}). Usulan ditahan supaya paket yang sudah ada tidak diusulkan lagi.</p>` +
+            '<div class="sy-foot"><button type="button" class="srx-btn" data-sync="nw-reload">Baca ulang</button></div>';
+        if (n.acuan && !n.acuan.komponen.length) return `<p class="sy-block">Belum ada komponen PKKR TA ${n.tahun} ${n.titip ? 'untuk satker ini' : 'yang didelegasikan ke akun ini'}, jadi SiRUP belum bisa menerima paket baru. ` +
+            `${n.titip ? 'Lengkapi dulu PKKR-nya lewat tab PKKR, lalu delegasikan komponennya ke PPK di SiRUP.' : 'KPA perlu melengkapi PKKR tahun itu dan mendelegasikan komponennya ke PPK ini dulu.'}</p>` +
+            '<div class="sy-foot"><button type="button" class="srx-btn" data-sync="nw-reload">Baca ulang</button></div>';
+        if (n.titip && sync.nwInduk) return indukHtml();
+        const lain = state.idLain.size;
+        const hitung = [`${state.rup.length} terumumkan${lain ? ` (${lain} ${ketLain().hitung})` : ''}`, state.belum.length ? `${state.belum.length} Final Draft` : '', n.draf.length ? `${n.draf.length} Draft atau sedang direvisi` : ''].filter(Boolean).join(', ');
         let h = sync.nwJadi.length ? `<p class="sy-ok">${sync.nwJadi.length} paket baru tersimpan sebagai Draft: ${sync.nwJadi.map(x => `${esc(x.nama)} (${esc(x.id)})`).join('; ')}.</p>` : '';
+        if (sync.nwIndukJadi) h += `<p class="sy-ok" role="status">${esc(sync.nwIndukJadi)}</p>`;
         h += `<p>Belanja pengadaan di file RKA TA ${n.tahun} yang belum punya paket di SiRUP. Paket yang sudah ada dihitung semua: ${hitung}.</p>`;
         if (n.tutup) h += `<p class="sy-block">${esc(n.tutup)}</p>`;
+        if (n.titip) h += '<p class="sy-block">Akun ini KPA, dan SiRUP tidak membuka "Buat Paket" untuk KPA. Isi dulu usulannya, lalu pilih: simpan sendiri lewat revisi satu ke banyak dari satu paket terumumkan, atau unduh berkasnya untuk disimpan PPK sebagai paket baru.</p>';
+        if (sync.nwBerkas) h += `<p class="${sync.nwBerkas.bad ? 'sy-warn' : 'sy-ok'}" role="status">${esc(sync.nwBerkas.msg)}</p>`;
         if (H.gagal.length) h += `<p class="sy-warn">Rincian paket ${esc(H.gagal.slice(0, 5).join(', '))} gagal dibaca, jadi usulan di bawah bisa ganda dengan paket itu.</p>`;
+        const gelap = Array.from(new Set(H.usulan.map(u => u.key.split('.').slice(0, 5).join('.')))).filter(k => H.takTerlihat.has(k));
+        if (gelap.length) h += `<p class="sy-warn">SiRUP mencatat paket yang tidak terlihat akun ini, mungkin Draft PPK lain: ${gelap.map(k => `${rpTxt(H.takTerlihat.get(k))} yang tidak terlihat di komponen ${esc(k)}`).join('; ')}. Tanyakan dulu ke PPK lain sebelum menyimpan usulan di komponen itu, supaya paketnya tidak ganda.</p>`;
         if (!H.usulan.length) h += '<p class="sy-ok">Tidak ada akun pengadaan yang jelas belum punya paket.</p>';
         else {
             h += `<p><b>${H.usulan.length} usulan paket baru, ${rpTxt(H.total)}</b></p><div class="sy-scroll nw-scroll"><table class="sy-table nw-table"><thead><tr><th scope="col">Nama paket</th><th scope="col">MAK</th><th scope="col">Pagu</th>` +
                 (n.tutup ? '' : '<th scope="col"></th>') + `</tr></thead><tbody>${H.usulan.map(u => nwBarisHtml(u, n)).join('')}</tbody></table></div>`;
+        }
+        if (H.luar.length) {
+            h += `<details class="sy-info nw-luar"><summary>${H.luar.length} usulan lain, ${rpTxt(H.luar.reduce((t, u) => t + u.pagu, 0))}, ada di komponen yang belum didelegasikan ke akun ini</summary><ul>` +
+                H.luar.map(u => `<li><span class="code" title="${esc(u.key)}">${esc(shortMak(u.key))}</span> ${esc(clip(u.nama, 80))}, ${rpTxt(u.pagu)}</li>`).join('') + '</ul></details>';
         }
         if (H.cek.length) {
             h += `<details class="sy-info nw-cek"${sync.nwCek ? ' open' : ''}><summary>${H.cek.length} akun perlu dicek dulu, ${rpTxt(H.totalCek)} (tidak diusulkan)</summary><ul>` +
                 H.cek.map(c => `<li><span class="code" title="${esc(c.key)}">${esc(shortMak(c.key))}</span> ${esc(bersihNama(c.akun.uraian))}, ${rpTxt(c.pagu)}: ${esc(c.sebab)}` +
                     (c.items.length ? `<div class="nw-ket">${c.items.slice(0, 4).map(r => esc(clip(bersihNama(r.uraian), 60)) + ' ' + rpTxt(r.pagu)).join(' · ')}${c.items.length > 4 ? ` · dan ${c.items.length - 4} item lain` : ''}</div>` : '') + '</li>').join('') + '</ul></details>';
         }
-        return h + `<div class="sy-foot"><button type="button" class="srx-btn" data-sync="nw-xlsx"${H.usulan.length || H.cek.length ? '' : ' disabled'}>Unduh daftar (.xlsx)</button>` +
+        const siap = n.titip ? nwSiapTitip().length : 0;
+        return h + '<div class="sy-foot">' + (n.titip ? `<button type="button" class="srx-btn primary" data-sync="nw-induk"${siap ? '' : ' disabled'}>Simpan ${siap || ''} usulan lewat revisi satu ke banyak…</button>` +
+                `<button type="button" class="srx-btn" data-sync="nw-berkas"${siap ? '' : ' disabled'}>Unduh ${siap || ''} usulan untuk PPK</button>` : '') +
+            (!n.tutup && !n.titip ? `<button type="button" class="srx-btn" data-sync="nw-buka-berkas"${sync.nwBusy ? ' disabled' : ''}>Buka berkas dari KPA…</button>` : '') +
+            `<button type="button" class="srx-btn" data-sync="nw-xlsx"${H.usulan.length || H.cek.length ? '' : ' disabled'}>Unduh daftar (.xlsx)</button>` +
             `<button type="button" class="srx-btn" data-sync="nw-reload"${sync.nwBusy ? ' disabled' : ''}>Baca ulang</button></div>`;
     }
 
     // Isian formulir → objek isian. Kolom yang menampilkan/menyembunyikan kolom lain digambar ulang.
     function onSyncInput(e) {
         const el = e.target, k = el.dataset ? el.dataset.nw : '';
+        if (el.dataset && el.dataset.induk) { onIndukInput(el); return; }
         const f = k && sync.nwIsi.get(sync.nwBuka);
         if (!f || sync.nwBusy) return;
         const v = el.type === 'checkbox' ? el.checked : el.value;
@@ -222,12 +260,15 @@
     async function onNwClick(what, b, e) {
         if (what === 'nw-reload') { if (sync.nwErr) loadNw(true); else nwBacaUlang(); return; }
         if (what === 'nw-xlsx') { exportBaru(b); return; }
+        if (what === 'nw-berkas') { unduhTitipan(); return; }
+        if (what === 'nw-buka-berkas') { pilihTitipan(); return; }
+        if (/^nw-induk/.test(what)) { onIndukClick(what, e); return; }
         if (what === 'nw-open') { nwBukaIsian(b.dataset.id); return; }
         if (what === 'nw-cara') { sync.nwCara.set(b.dataset.key, b.dataset.cara); nwHitung(); renderSync(); return; }
         if (what === 'nw-back') { sync.nwYakin = false; sync.nwMsg = ''; renderSync(); return; }
         const u = sync.nw && sync.nw.hasil.usulan.find(x => x.id === sync.nwBuka);
         const f = u && sync.nwIsi.get(u.id);
-        if (!f) return;
+        if (!f || sync.nw.titip) return;
         if (what === 'nw-apply') { if (!kurangnya(f).length && !halangan(u, f)) { sync.nwYakin = true; sync.nwMsg = ''; renderSync(); } return; }
         if (what !== 'nw-save' || sync.nwBusy || sync.nwKunci.has(u.id)) return;
         if (!nwSegar() || sync.nw.rup !== state.rup || sync.nw.belum !== state.belum) { sync.nwMsg = 'Daftar paket sudah berubah. Tekan "Baca ulang".'; sync.nwBad = true; renderSync(); return; }

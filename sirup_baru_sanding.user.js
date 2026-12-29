@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         SiRUP Baru — Sanding RKA ↔ RUP (dua panel)
 // @namespace    https://github.com/Fakhry-Glob/sirup-sanding-rka-rup
-// @version      4.5.1
-// @description  SYNC RKA untuk SiRUP baru (pengadaan.inaproc.id/sirup): jendela melayang berisi file RKA-K/L atau FA Detail SAKTI di kiri dan paket terumumkan di kanan. Arahkan kursor ke baris anggaran untuk menyaring paket terkait; tiap paket punya pop-up Adjust / Revisi 1→1 / 1→banyak / Batal; pagu per baris anggaran bisa diisi langsung di pop-up. Belanja RKA yang belum berpaket diusulkan sebagai paket baru (Excel, atau Draft untuk PPK). Item non-pengadaan ditandai; listrik, telepon, dan air menurut pilihan PPK. Perubahan (batal, revisi 1→1, paket baru, PKKR, Struktur Anggaran) disimpan ke SiRUP hanya saat pengguna menekan Simpan ke SiRUP setelah memeriksa perubahan sebelum → sesudah.
+// @version      4.7.0
+// @description  SYNC RKA untuk SiRUP baru (pengadaan.inaproc.id/sirup): jendela melayang berisi file RKA-K/L atau FA Detail SAKTI (Excel atau PDF) di kiri dan paket terumumkan di kanan. Arahkan kursor ke baris anggaran untuk menyaring paket terkait; tiap paket punya pop-up Adjust / Revisi 1→1 / 1→banyak / Batal; pagu per baris anggaran bisa diisi langsung di pop-up. Belanja RKA yang belum berpaket diusulkan sebagai paket baru: PPK menyimpannya sebagai Draft, KPA lewat revisi satu ke banyak atau menitipkan berkasnya ke PPK. Item non-pengadaan ditandai; listrik, telepon, dan air menurut pilihan PPK. Perubahan (batal, revisi, paket baru, PKKR, Struktur Anggaran) disimpan ke SiRUP hanya saat pengguna menekan Simpan ke SiRUP setelah memeriksa perubahan sebelum → sesudah.
 // @author       Fakhry-Glob
 // @match        https://pengadaan.inaproc.id/sirup
 // @match        https://pengadaan.inaproc.id/sirup/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js
+// @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js
+// @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js
 // @homepageURL  https://github.com/Fakhry-Glob/sirup-sanding-rka-rup
 // @updateURL    https://cdn.jsdelivr.net/gh/Fakhry-Glob/sirup-sanding-rka-rup@master/sirup_baru_sanding.user.js
 // @downloadURL  https://cdn.jsdelivr.net/gh/Fakhry-Glob/sirup-sanding-rka-rup@master/sirup_baru_sanding.user.js
@@ -26,7 +28,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
 
     // ═════════════════════════════════════════════════════════ KONFIGURASI ══
     const APP_TITLE = 'SYNC RKA';
-    const APP_VERSION = '4.5.1';
+    const APP_VERSION = '4.7.0';
 
     // SiRUP baru (Next.js) mengambil seluruh datanya dari satu endpoint GraphQL.
     // Script membaca lewat QUERY. Data baru berubah ketika pengguna sendiri menekan
@@ -55,6 +57,8 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         yearConfirmed: false,     // tahun file tak terbaca, tetapi pengguna sudah memastikan
         rup: [],                  // paket terumumkan + baris anggarannya
         belum: [],                // paket Final Draft: aktif, tetapi belum diumumkan
+        idLain: new Set(),        // id paket terumumkan satker yang tidak ada di daftar kelola akun ini
+        lainGagal: '',            // daftar publik paket satker gagal dibaca
         lain: [],                 // baris daftar paket Draft / sedang direvisi (tanpa rincian)
         idAda: new Set(),         // semua id paket yang ada saat daftar dimuat
         rupTahun: null,
@@ -95,7 +99,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
     }
 
-    // Nama file unduhan per satker diawali kode satker: "123456 - NAMA SATKER ... .xlsx".
+    // Nama file unduhan per satker diawali kode satker: "123456 - NAMA SATKER ... .xlsx" (atau .pdf).
     function kodeFromName(name) {
         const m = String(name || '').match(/(?:^|[\\/])\s*(\d{6})(?=\D|$)/);
         return m ? m[1] : '';
@@ -179,6 +183,15 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             'query RupPaketSwakelolaDetail($input: PaketSwakelolaDetailInput!) { rupPaketSwakelolaDetail(input: $input) { ' +
             '__typename ... on PaketSwakelolaDetail { id status isAktif isFinalDraft isDiumumkan nama totalPagu tahunAnggaran ' +
             'tipe anggaran { mak pagu sumberDana { name } } } ' + GENERIC + ' } }',
+        institusi:
+            'query getInstitutionByID($id: String!) { getInstitutionByID(id: $id) { __typename ... on Institution { satker { kodeSatker namaSatker } } ' + GENERIC + ' } }',
+        // Daftar publik SiRUP (menu Cari Paket): paket terumumkan seluruh satker, tanpa melihat pemiliknya.
+        publikPenyedia:
+            'query RupPaketPenyedia($input: PaketPenyediaListInput!) { rupPaketPenyedia(input: $input) { __typename ' +
+            '... on PaketPenyediaListResponse { items { id name pagu } total perPage currentPage lastPage } ' + GENERIC + ' } }',
+        publikSwakelola:
+            'query RupPaketSwakelola($input: PaketSwakelolaListInput!) { rupPaketSwakelola(input: $input) { __typename ' +
+            '... on PaketSwakelolaListResponse { items { id name pagu } total perPage currentPage lastPage } ' + GENERIC + ' } }',
         // Opsi revisi yang diizinkan server untuk satu paket (dipakai SiRUP untuk
         // modal "Revisi Paket"): PEMBATALAN, SATU_KE_SATU, SATU_KE_BANYAK, ...
         pilihanPenyedia:
@@ -192,6 +205,24 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             'aktif allowedOptions id isPpk nama status statusLabel tahunAnggaran umumkan ' +
             'cancelBlockedMessage @include(if: $withRealization) } } ' + GENERIC + ' } }'
     };
+
+    // Peran akun yang login. Di K/L, SiRUP menulis "PPK" untuk PPK dan "KPAKL" untuk KPA.
+    // PPK membuat dan memfinalkan paket; KPA mengumumkannya.
+    function jenisPeran(r) {
+        const s = String(r || '').toUpperCase();
+        return /^PPK/.test(s) ? 'PPK' : /^KPA/.test(s) ? 'KPA' : /^PA(KL|PD)?$/.test(s) ? 'PA' : /^ADMIN_?RUP/.test(s) ? 'ADMIN_RUP' : '';
+    }
+    const namaPeran = (r) => ({ PPK: 'PPK', KPA: 'KPA', PA: 'PA', ADMIN_RUP: 'Admin RUP' })[jenisPeran(r)] || String(r || '');
+
+    // Cookie login dipakai bersama oleh semua tab. Bila pengguna berganti akun di tab lain selagi
+    // panel terbuka, daftar di panel masih milik akun lama, jadi tidak boleh ada yang disimpan.
+    async function pastikanAkun(hanyaKpa) {
+        const uc = await gql(Q.userContext, { input: ctx.tahunHalaman || new Date().getFullYear() }, 'rupUserContext');
+        if (String(uc.realRole || '') !== ctx.role || String(uc.idSatker || '') !== ctx.idSatker) {
+            throw tolak(`Akun yang login sudah berganti (panel ini dibuka sebagai ${namaPeran(ctx.role)}, sekarang ${namaPeran(uc.realRole)}). Belum ada yang disimpan. Muat ulang halaman SiRUP, lalu buka panel ini lagi.`);
+        }
+        if (hanyaKpa && jenisPeran(ctx.role) !== 'KPA') throw tolak('Hanya akun KPA yang bisa menyimpan bagian ini. Belum ada yang disimpan.');
+    }
 
     // SiRUP (Cloudflare) membalas HTTP 429 bila permintaan terlalu rapat, dengan jeda di
     // Retry-After. Semua permintaan baca berhenti sampai jedanya lewat, lalu dilanjutkan.
@@ -287,6 +318,16 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         return m ? parseInt(m[1], 10) : null;
     }
 
+    // Id institusi akun yang login, dari data sesi yang ditanam SiRUP di halamannya. Hanya id itu
+    // yang diambil; token di data yang sama tidak dibaca.
+    function idInstitusi() {
+        for (const s of document.querySelectorAll('script:not([src])')) {
+            const m = /institutionId\\*"\s*:\s*\\*"([0-9A-Z]{26})\b/.exec(s.textContent || '');
+            if (m) return m[1];
+        }
+        return '';
+    }
+
     async function detectContext() {
         ctx.tahunHalaman = selectedYearFromPage();
         const uc = await gql(Q.userContext, { input: ctx.tahunHalaman || new Date().getFullYear() }, 'rupUserContext');
@@ -308,7 +349,17 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
                     ctx.satkerName = info.namaSatker || '';
                     break;
                 }
-            } catch (e) { /* coba tahun berikutnya */ }
+            } catch (e) {
+                if (/kewenangan|Forbidden/i.test(e.message)) break;            // akun PPK: ditolak untuk semua tahun
+            }
+        }
+        // SiRUP tidak membuka info RKA untuk PPK; kode satkernya ada di data institusi.
+        const inst = ctx.satkerKode ? '' : idInstitusi();
+        if (inst) {
+            try {
+                const st = (await gql(Q.institusi, { id: inst }, 'getInstitutionByID')).satker || {};
+                if (/^\d{6}$/.test(String(st.kodeSatker || ''))) { ctx.satkerKode = String(st.kodeSatker); ctx.satkerName = st.namaSatker || ''; }
+            } catch (e) { console.warn('[SYNC RKA] kode satker tidak terbaca:', e.message); }
         }
     }
 
@@ -416,7 +467,14 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         const rkaData = [];
         const iss = { tidakDikenal: [], yatim: 0, nilaiDiK: 0, akunSelisih: [], kompSelisih: [], progSelisih: [],
                       blokirBaris: 0, blokirPagu: 0, tanpaSub: 0, lockBaris: 0, lockPagu: 0 };
-        let prog = null, keg = null, kro = null, ro = null, komp = null, sub = null, akun = null;
+        let prog = null, keg = null, kro = null, ro = null, komp = null, sub = null, akun = null, kodeTadi = '';
+        function sambungNama(s) {
+            if (!s) return;
+            const gabung = (x, k) => { x[k] = `${x[k]} ${s}`.trim(); };
+            if (komp) { const r = komp.rows[komp.rows.length - 1]; gabung(r, 'desc'); if (r.level === 0) gabung(komp, 'name'); }
+            else if (ro || kro || keg) gabung(ro || kro || keg, 'name');
+            else if (prog) { gabung(prog, 'name'); gabung(prog, 'text'); }
+        }
 
         function tutupAkun() {
             if (akun && komp) {
@@ -451,6 +509,10 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             }
             const pagu = numOf(c[FA.PAGU]);
             const b = strOf(c[1]), cc = strOf(c[2]), e = strOf(c[4]), f = strOf(c[5]), h = strOf(c[7]), it = strOf(c[13]);
+            // Uraian yang terpotong pergantian halaman: kodenya diulang tanpa pagu. Sambung ke baris tadi.
+            const kode = /^\*/.test(b) ? '' : [b, cc, e, f, h].join('|');
+            if (kode && kode === kodeTadi && pagu === null) { sambungNama(faName(c, h ? 8 : f ? 6 : e ? 5 : cc ? 3 : 2)); continue; }
+            if (kode && !/^\|+$/.test(kode)) kodeTadi = kode;
             let m;
             if (b && (m = b.match(/^([A-Z]{2,3})$/))) {
                 tutupKomp();
@@ -740,16 +802,18 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     }
 
     // Dari pilihan pengguna (satu file, beberapa file, atau satu folder utuh)
-    // ambil Excel RKAKL milik satker yang sedang login.
+    // ambil RKA-K/L atau FA Detail (Excel atau PDF) milik satker yang sedang login.
     function chooseFile(files) {
-        const xlsx = files.filter(f => /\.xlsx$/i.test(f.name) && !/^~\$/.test(f.name));
+        const xlsx = files.filter(f => /\.(xlsx|pdf)$/i.test(f.name) && !/^~\$/.test(f.name));
         const kode = ctx.satkerKode;
         const nama = (f) => f.webkitRelativePath || f.name;
         const cocok = kode ? xlsx.filter(f => kodeFromName(f.name) === kode) : [];
         // Nama file SAKTI memuat versi DIPA dan tanggal unduh; urutan menurun
         // menaruh revisi/tanggal terbaru di depan.
-        cocok.sort((a, b) => nama(b).localeCompare(nama(a), 'id', { numeric: true }));
-        if (xlsx.length === 0) return { error: 'Tidak ada file .xlsx di pilihan ini.' };
+        // Dokumen yang sama dalam dua bentuk (folder "Excel" dan "PDF"): Excel didahulukan.
+        const dok = (f) => nama(f).replace(/\.(xlsx|pdf)$/i, '').replace(/(^|\/)(excel|pdf)(?=\/)/gi, '$1');
+        cocok.sort((a, b) => dok(b).localeCompare(dok(a), 'id', { numeric: true }) || /\.pdf$/i.test(a.name) - /\.pdf$/i.test(b.name));
+        if (xlsx.length === 0) return { error: 'Tidak ada file .xlsx atau .pdf di pilihan ini.' };
         if (cocok.length > 0) return { file: cocok[0], lain: cocok.slice(1) };
         if (xlsx.length === 1 && !kodeFromName(xlsx[0].name)) return { file: xlsx[0], unverified: true };
         const lainKode = Array.from(new Set(xlsx.map(f => kodeFromName(f.name)).filter(Boolean)));
@@ -763,21 +827,32 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     }
 
     async function loadRkaFile(file) {
-        const { rows } = await readExcelSheet(file);
-        const fmt = detectFormat(rows);
+        const pdf = /\.pdf$/i.test(file.name) ? await bacaPdf(file) : null;
+        const rows = pdf ? pdf.rows : (await readExcelSheet(file)).rows;
+        const fmt = pdf ? pdf.fmt : detectFormat(rows);
         if (!fmt) {
-            throw new Error(`Format "${file.name}" belum dikenali. Yang dikenali: Excel RKA-K/L per satker dari SAKTI ` +
-                            '(kode di kolom A, uraian di D, jumlah di J) dan Excel Laporan FA Detail 16 Segmen ' +
-                            '("Laporan Ketersediaan Dana Detail").');
+            throw new Error(`Format "${file.name}" belum dikenali. Yang dikenali: RKA-K/L per satker ("Rincian Kertas Kerja ` +
+                            'Satker") dan Laporan FA Detail 16 Segmen ("Laporan Ketersediaan Dana Detail") dari SAKTI, ' +
+                            'dalam bentuk Excel (.xlsx) atau PDF.');
         }
         const { rkaData, iss, meta } = fmt === 'FA' ? parseFaRows(rows) : Object.assign(parseRkaExcelRows(rows), { meta: { jenis: 'RKAKL' } });
-        if (fmt === 'FA' && meta.satker && ctx.satkerKode && meta.satker !== ctx.satkerKode) {
-            throw new Error(`"${file.name}" adalah FA Detail satker ${meta.satker}, sedangkan yang login satker ${ctx.satkerKode}. ` +
+        if (pdf && fmt === 'RKAKL') Object.assign(meta, { satker: pdf.kontrol.satker, ta: pdf.kontrol.ta });
+        if (meta.satker && ctx.satkerKode && meta.satker !== ctx.satkerKode) {
+            throw new Error(`"${file.name}" adalah ${fmt === 'FA' ? 'FA Detail' : 'RKA-K/L'} satker ${meta.satker}, sedangkan yang login satker ${ctx.satkerKode}. ` +
                             'Paket di panel kanan selalu milik satker yang login.');
         }
         const rka = buildRka(rkaData);
         if (!rka.rows.some(r => r.kind === 'komponen')) {
             throw new Error(`Tidak ada komponen yang terbaca dari "${file.name}".`);
+        }
+        if (pdf && Math.abs(rka.total - pdf.kontrol.total) > 1) {
+            throw new Error(`Jumlah yang terbaca dari "${file.name}" (${rpTxt(rka.total)}) tidak sama dengan jumlah di kepala dokumennya ` +
+                            `(${rpTxt(pdf.kontrol.total)}), jadi file ini tidak dipakai.` + PDF_TOLAK);
+        }
+        // Total saja tidak menangkap halaman yang hilang; rincian tiap akun, komponen, dan program harus genap juga.
+        const ganjil = pdf ? [].concat(iss.akunSelisih, iss.kompSelisih, iss.progSelisih, iss.tidakDikenal, iss.yatim ? [`${iss.yatim} baris tanpa induk`] : []) : [];
+        if (ganjil.length) {
+            throw new Error(`Rincian di "${file.name}" tidak genap di ${ganjil.length} tempat (${ganjil[0]}). Mungkin ada halaman yang kurang.` + PDF_TOLAK);
         }
         rka.meta = meta;
         classifyRka(rka);
@@ -791,6 +866,235 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         rka.warn = warn;
         rka.blokir = { baris: iss.blokirBaris, pagu: iss.blokirPagu };
         return rka;
+    }
+
+    // ══════════════════════════════════════════════════════════ PDF SAKTI ══
+    // PDF RKA-K/L ("Rincian Kertas Kerja Satker") dan Laporan FA Detail dicetak SAKTI
+    // dengan letak kolom yang tetap. Teksnya diambil pdf.js, lalu disusun kembali menurut
+    // letaknya menjadi baris berbentuk sama dengan hasil baca Excel, sehingga pengurai
+    // Excel di atas dipakai apa adanya. Angka yang tidak jelas barisnya tidak ditebak:
+    // filenya ditolak dan pengguna diarahkan ke versi Excel.
+    const PDF_TOLAK = ' Pakai versi Excel (.xlsx) dari SAKTI untuk file ini.';
+    const angkaPdf = (s) => /^-?\d{1,3}(,\d{3})*(\.\d+)?$/.test(s) ? Number(s.replace(/,/g, '')) : null;
+
+    async function teksPdf(file) {
+        const L = globalThis.pdfjsLib || globalThis['pdfjs-dist/build/pdf'];
+        if (!L || !L.getDocument) throw new Error('Pustaka pembaca PDF belum termuat. Muat ulang halaman SiRUP, atau pakai versi Excel (.xlsx).');
+        let doc;
+        try {
+            // Tanpa eval (ditolak CSP SiRUP) dan tanpa memuat huruf: hanya teks yang dibaca.
+            doc = await L.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false, disableFontFace: true, useSystemFonts: false, verbosity: 0 }).promise;
+        } catch (e) {
+            throw new Error(e && e.name === 'PasswordException' ? `"${file.name}" terkunci kata sandi.` : `File "${file.name}" tidak bisa dibaca sebagai PDF (${(e && e.message) || e}).`);
+        }
+        const hal = [];
+        try {
+            for (let i = 1; i <= doc.numPages; i++) {
+                const p = await doc.getPage(i);
+                const v = p.getViewport({ scale: 1 });
+                const t = [];
+                for (const x of (await p.getTextContent()).items) {
+                    const s = (x.str || '').trim();
+                    if (!s) continue;
+                    const m = L.Util.transform(v.transform, x.transform);
+                    const kiri = x.str.length - x.str.trimStart().length;      // spasi di depan tidak ikut dihitung sebagai letak
+                    const x0 = m[4] + (kiri ? x.width * kiri / x.str.length : 0);
+                    t.push({ x: x0, r: m[4] + x.width, y: m[5], s });
+                }
+                hal.push(t);
+                p.cleanup();
+            }
+        } finally { doc.destroy(); }
+        return hal;
+    }
+
+    // "Wakatobi-" + "Jakarta" dipenggal pada tanda hubungnya, jadi disambung tanpa spasi.
+    const sambungTeks = (a, b) => a ? a + (/\S-$/.test(a) ? '' : ' ') + b : b;
+    // Sambungan di halaman berikutnya. Uraian satu baris dicetak ulang utuh, jadi tidak ditambahkan lagi.
+    const sambungHal = (a, b) => (String(a || '').endsWith(b) ? a : sambungTeks(a, b));
+
+    // Baris tabel dicetak satu per satu, jadi teks yang berurutan di dalam PDF, di kolom yang
+    // sama, dan berjarak ≤ renggang adalah satu alinea { x, y0, y1, s }. Jarak saja tidak
+    // cukup: baris terakhir satu item bisa serapat baris pertama item berikutnya. null = pemisah;
+    // tengah = teksnya rata tengah (kolom volume), jadi awal barisnya tidak sejajar.
+    function alineaPdf(ts, renggang, tengah) {
+        const out = [];
+        let a = null;
+        for (const t of ts) {
+            if (!t) { a = null; continue; }
+            if (a && Math.abs(t.y - a.y1) < 1.2 && t.x >= a.r - 1) { a.s += (t.x - a.r > 1 ? ' ' : '') + t.s; a.r = t.r; continue; }
+            if (a && (tengah || Math.abs(t.x - a.x) < 3) && t.y - a.y1 > 0 && t.y - a.y1 <= renggang) {
+                // Kata yang lebih panjang dari kolomnya dipenggal di tengah: satu baris penuh tanpa spasi.
+                a.s = !/\s/.test(a.s) && a.r - a.x > 160 ? a.s + t.s : sambungTeks(a.s, t.s);
+                a.y1 = t.y; a.r = t.r; continue;
+            }
+            a = { x: t.x, r: t.r, y0: t.y, y1: t.y, s: t.s };
+            out.push(a);
+        }
+        return out;
+    }
+
+    // Jangkar (kode, tanda "-", atau pagu) yang letaknya paling dekat dengan y, dalam batas alineanya.
+    function jangkarDi(jk, y, longgar) {
+        let best = null, jarak = Infinity;
+        for (const j of jk) {
+            if (y < j.y0 - longgar || y > j.y1 + longgar) continue;
+            const d = Math.abs(j.y - y);
+            if (d < jarak) { best = j; jarak = d; }
+        }
+        return best;
+    }
+
+    function barisRkaPdf(hal) {
+        const rows = [], kontrol = { satker: '', ta: null, total: null }, lepas = [];
+        hal.forEach((t, h) => {
+            if (h === 0) {
+                for (const x of t) {
+                    let m;
+                    if ((m = x.s.match(/^\((\d{6})\)$/))) kontrol.satker = m[1];
+                    if ((m = x.s.match(/KERTAS KERJA SATKER\s+T\.?A\.?\s*(20\d{2})/i))) kontrol.ta = Number(m[1]);
+                }
+                const al = t.find(x => x.s === 'ALOKASI');
+                const nl = al && t.find(x => Math.abs(x.y - al.y) < 2 && angkaPdf(x.s) !== null);
+                if (nl) kontrol.total = angkaPdf(nl.s);
+            }
+            const kepala = t.find(x => x.s === '(2)');
+            if (!kepala) return;                                               // halaman lampiran tanpa tabel
+            const kaki = t.find(x => x.x < 45 && /^Catatan\s*:/i.test(x.s));      // keterangan dan tanda tangan di halaman terakhir
+            const isi = t.filter(x => x.y > kepala.y + 2 && !(kaki && x.y >= kaki.y - 1));
+            const jk = [], teks = [], vol = [], angka = [];
+            for (const x of isi) {
+                const tengah = (x.x + x.r) / 2;
+                const uraian = x.x >= 80 && x.x < 278 && !(x.x < 95 && /^(-|>+)$/.test(x.s));
+                const isiVol = x.x > 278 && Math.abs(tengah - 310.5) < 4;
+                if (!uraian) teks.push(null);
+                if (!isiVol) vol.push(null);
+                if (x.x < 45) jk.push({ kode: x.s, y: x.y, y0: x.y, y1: x.y, c: new Array(32).fill(null), tanda: 10 });
+                else if (x.x < 95 && /^(-|>+)$/.test(x.s)) jk.push({ tanda0: x.s, y: x.y, y0: x.y, y1: x.y, c: new Array(32).fill(null), tanda: 10 });
+                else if (x.x >= 525) angka.push({ k: 'tanda', x });
+                else if (isiVol) vol.push(x);
+                else if (Math.abs(x.r - 415) < 3 && angkaPdf(x.s) !== null) angka.push({ k: 7, x });
+                else if (x.r > 516 && x.r < 527 && angkaPdf(x.s) !== null) angka.push({ k: 9, x });
+                else if (uraian) teks.push(x);
+            }
+            // Teks di puncak halaman, sebelum baris pertama, adalah sambungan baris terakhir halaman sebelumnya.
+            const sambung = (a, kolom) => {
+                const r = rows[rows.length - 1], k = kolom();
+                const cocok = r && h > 0 && jk.every(q => a.y1 < q.y) && (k === 6 || (k === 4) === /^(-|>+)$/.test(r.c[3] || ''));
+                if (cocok) r.c[k] = sambungHal(r.c[k], a.s); else lepas.push(`halaman ${h + 1}: ${a.s.slice(0, 40)}`);
+            };
+            // Uraian ke barisnya: letaknya rata tengah terhadap kode, atau terhadap volume yang lebih tinggi.
+            const pasang = (as) => as.filter(a => {
+                const item = a.x > 96, k = item ? 4 : 3;
+                const j = jangkarDi(jk.filter(q => !!q.tanda0 === item && !q.c[k] && q.y0 <= a.y1 + 4 && q.y1 >= a.y0 - 4), (a.y0 + a.y1) / 2, 40);
+                if (!j) return true;
+                j.c[k] = a.s; j.y0 = Math.min(j.y0, a.y0); j.y1 = Math.max(j.y1, a.y1);
+                return false;
+            });
+            const sisa = pasang(alineaPdf(teks, 9).filter(a => !/^(Lokasi\s*:|\(KPPN|null$)/i.test(a.s)));
+            for (const a of alineaPdf(vol, 9, true)) {
+                const j = jangkarDi(jk.filter(q => !q.c[6] && q.y0 <= a.y1 + 4 && q.y1 >= a.y0 - 4), (a.y0 + a.y1) / 2, 40);
+                if (!j) { sambung(a, () => 6); continue; }
+                j.c[6] = a.s; j.y0 = Math.min(j.y0, a.y0); j.y1 = Math.max(j.y1, a.y1);
+            }
+            pasang(sisa).forEach(a => sambung(a, () => (a.x > 96 ? 4 : 3)));
+            for (const j of jk) if (j.tanda0) j.c[3] = j.tanda0; else j.c[0] = j.kode;
+            angka.sort((a, b) => a.x.y - b.x.y);
+            for (const { k, x } of angka) {
+                const j = jangkarDi(jk, x.y, 4);
+                if (!j) { if (k !== 'tanda' && angkaPdf(x.s) !== 0) lepas.push(`halaman ${h + 1}: ${x.s}`); continue; }
+                if (k === 'tanda') j.c[j.tanda++] = x.s;
+                else if (j.c[k] !== null) lepas.push(`halaman ${h + 1}: ${x.s}`);
+                else j.c[k] = angkaPdf(x.s);
+            }
+            jk.sort((a, b) => a.y - b.y).forEach(j => rows.push({ n: `hal. ${h + 1}`, c: j.c }));
+        });
+        return { rows, kontrol, lepas };
+    }
+
+    // Kode tiap level FA Detail menjorok sendiri: [letak, kolom kode Excel, kolom uraian, bentuk kode].
+    const FA_PDF = [[20, 1, 3, /^(?:[A-Z]{2,3}\.\d{4}|[A-Z]{2,3}?(?=\s|$|[A-Z][a-z]))/], [30, 2, 6, /^[A-Z0-9]{3}(\.[A-Z0-9]{3})?/], [37, 4, 9, /^[A-Z0-9]{3}/],
+                    [45, 5, 11, /^[A-Z0-9]{3}\.[A-Z0-9]{1,2}/], [50, 7, 12, /^\d{6}/]];
+
+    function barisFaPdf(hal) {
+        const rows = [], kontrol = { satker: '', ta: null, total: null }, lepas = [];
+        const kosong = () => new Array(32).fill(null);
+        hal.forEach((t, h) => {
+            if (h === 0) {
+                for (const x of t) if (/^LAPORAN KETERSEDIAAN DANA DETAIL|^Periode \S+ 20\d{2}$/i.test(x.s)) { const c = kosong(); c[0] = x.s; rows.push({ n: 'kepala', c }); }
+                for (const k of ['Kementerian', 'Unit Organisasi', 'Satuan Kerja']) {
+                    const a = t.find(x => x.s === k), b = a && t.find(x => Math.abs(x.y - a.y) < 2 && x.x > a.x && /^\d{2,6}$/.test(x.s));
+                    if (!b) continue;
+                    const c = kosong(); c[0] = k; c[14] = b.s; rows.push({ n: 'kepala', c });
+                    if (k === 'Satuan Kerja') kontrol.satker = b.s;
+                }
+            }
+            const kepala = t.find(x => /^Periode Lalu$/i.test(x.s));
+            if (!kepala) return;
+            const isi = t.filter(x => x.y > kepala.y + 3 && !/^\*Lock Pagu/i.test(x.s));
+            const jk = isi.filter(x => Math.abs(x.r - 413) < 2 && x.x > 300 && angkaPdf(x.s) !== null)
+                .map(x => ({ y: x.y, y0: x.y, y1: x.y, pagu: angkaPdf(x.s), c: kosong() })).sort((a, b) => a.y - b.y);
+            const nama = [], item = [], kode = [];
+            for (const x of isi) {
+                if (x.x > 340) { nama.push(null); item.push(null); continue; }
+                const lv = FA_PDF.find(q => Math.abs(q[0] - x.x) < 2.5);
+                const m = lv && x.s.match(lv[3]);
+                if (m) {
+                    nama.push(null);
+                    kode.push({ lv, y: x.y, s: m[0] });
+                    const sisa = x.s.slice(m[0].length).trim();
+                    if (sisa) nama.push({ x: 60, r: x.r, y: x.y, s: sisa });
+                } else if ((x.x > 95 && x.x < 101) || (item.length && item[item.length - 1] && Math.abs(item[item.length - 1].y - x.y) < 1.2)) item.push(x);
+                else nama.push(x);
+            }
+            const sambung = (a, kolom) => {                                    // uraian yang terpotong pergantian halaman
+                const r = rows[rows.length - 1], k = r ? kolom(r) : 0;
+                if (k && h > 0 && jk.every(q => a.y1 < q.y)) r.c[k] = sambungHal(r.c[k], a.s);
+                else lepas.push(`halaman ${h + 1}: ${a.s.slice(0, 40)}`);
+            };
+            for (const a of alineaPdf(item, 10.5)) {
+                const j = jangkarDi(jk.filter(q => q.y >= a.y0 - 7 && q.y <= a.y1 + 7 && !q.c[13]), (a.y0 + a.y1) / 2, 400);
+                if (j) j.c[13] = a.s; else sambung(a, r => r.c[13] ? 13 : 0);
+            }
+            for (const k of kode) {
+                const j = jangkarDi(jk, k.y, 7), r = rows[rows.length - 1];
+                // Kode yang diulang tanpa pagu di puncak halaman: sambungan uraian baris terakhir.
+                if (!j && h > 0 && r && r.nama && r.c[k.lv[1]] === k.s && jk.every(q => k.y < q.y)) continue;
+                if (!j || j.lv || j.c[13]) { lepas.push(`halaman ${h + 1}: ${k.s}`); continue; }
+                j.lv = k.lv; j.c[k.lv[1]] = k.s;
+            }
+            for (const a of alineaPdf(nama, 10.5)) {
+                const j = jangkarDi(jk.filter(q => q.y >= a.y0 - 7 && q.y <= a.y1 + 7), (a.y0 + a.y1) / 2, 400);
+                if (j && j.lv) j.c[j.lv[2]] = sambungTeks(j.c[j.lv[2]], a.s);
+                else if (j && /^JUMLAH SELURUHNYA$/i.test(a.s)) { kontrol.total = j.pagu; j.jumlah = true; }
+                else sambung(a, r => r.nama || 0);
+            }
+            for (const x of isi) {
+                if (Math.abs(x.r - 488) >= 2 || angkaPdf(x.s) === null) continue;
+                const j = jangkarDi(jk, x.y, 7);
+                if (j) j.c[FA.LOCK] = angkaPdf(x.s); else lepas.push(`halaman ${h + 1}: ${x.s}`);
+            }
+            for (const j of jk) {
+                if (j.jumlah) continue;
+                if (!j.lv && !j.c[13]) { lepas.push(`halaman ${h + 1}: ${rpTxt(j.pagu)}`); continue; }
+                j.c[FA.PAGU] = j.pagu;
+                rows.push({ n: `hal. ${h + 1}`, c: j.c, nama: j.lv ? j.lv[2] : 0 });
+            }
+        });
+        return { rows, kontrol, lepas };
+    }
+
+    async function bacaPdf(file) {
+        const hal = await teksPdf(file);
+        const banyak = hal.reduce((n, t) => n + t.length, 0);
+        if (banyak < 20 * hal.length) throw new Error(`"${file.name}" tampaknya hasil pindai (gambar), jadi tidak ada teks yang bisa dibaca.` + PDF_TOLAK);
+        const judul = hal[0].map(x => x.s).join(' ');
+        const fmt = /KETERSEDIAAN DANA DETAIL/i.test(judul) ? 'FA' : /RINCIAN KERTAS KERJA SATKER/i.test(judul) ? 'RKAKL' : null;
+        if (!fmt) return { rows: [], fmt: null, kontrol: {} };
+        const b = fmt === 'FA' ? barisFaPdf(hal) : barisRkaPdf(hal);
+        if (b.lepas.length) throw new Error(`${b.lepas.length} isian di "${file.name}" tidak jelas masuk ke baris mana (${b.lepas.slice(0, 2).join('; ')}).` + PDF_TOLAK);
+        if (typeof b.kontrol.total !== 'number') throw new Error(`Jumlah seluruhnya di kepala "${file.name}" tidak terbaca, jadi hasilnya tidak bisa dipastikan.` + PDF_TOLAK);
+        return { rows: b.rows, fmt, kontrol: b.kontrol };
     }
 
     // ═══════════════════════════════════════════ PENGADAAN / NON-PENGADAAN ══
@@ -1032,6 +1336,20 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         return q;
     }
 
+    // Daftar kelola tidak selalu memuat semua paket satker: PPK hanya melihat paketnya sendiri, dan
+    // daftar KPA juga bisa kurang (terlihat langsung 29 Des 2026). File RKA memuat
+    // belanja seluruh satker, jadi sisanya diambil dari daftar publik supaya kebutuhannya tidak
+    // dikira belum berpaket. Draft milik PPK lain tidak ada di sana (lihat paguTakTerlihat).
+    async function daftarPublik(tahun) {
+        const id = Number(ctx.idSatker);
+        if (!id) throw new Error('id satker tidak terbaca');
+        const f = { idSatkers: [id], tahunAnggaran: Number(tahun) };
+        const [a, b] = await Promise.all([gqlAllPages(Q.publikPenyedia, 'rupPaketPenyedia', { filter: { ...f, pds: false } }, 100),
+                                          gqlAllPages(Q.publikSwakelola, 'rupPaketSwakelola', { filter: f }, 100)]);
+        const ubah = (jenis) => (x) => ({ x: { id: x.id, nama: x.name, pagu: x.pagu, umumkan: true }, jenis, milikLain: true });
+        return a.map(ubah('PENYEDIA')).concat(b.map(ubah('SWAKELOLA')));
+    }
+
     async function loadRup(tahun, onProgress) {
         const sort = { field: 'AUDITUPDATE', direction: 'DESCENDING' };
         const input = { filter: { tahunAnggaran: tahun }, sort };
@@ -1045,6 +1363,12 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         const semua = lp.map(x => ({ x, jenis: 'PENYEDIA' })).concat(ls.map(x => ({ x, jenis: 'SWAKELOLA' }))).filter(({ x }) => x.aktif !== false);
         const list = semua.filter(({ x }) => x.umumkan === true)
             .concat(semua.filter(({ x }) => x.umumkan !== true && Number(x.status) === 2));
+        let lainGagal = '';
+        const idLain = new Set();
+        try {
+            const punya = new Set(lp.concat(ls).map(x => String(x.id)));
+            (await daftarPublik(tahun)).forEach(q => { if (!punya.has(String(q.x.id))) { idLain.add(String(q.x.id)); list.push(q); } });
+        } catch (e) { lainGagal = e.message; }
         let done = 0;
         const res = await mapConcurrent(list, CONCURRENCY, async ({ x, jenis }) => {
             const q = jenis === 'PENYEDIA' ? Q.detailPenyedia : Q.detailSwakelola;
@@ -1054,13 +1378,15 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             if (onProgress && (done % 10 === 0 || done === list.length)) onProgress(`Membaca anggaran paket ${done}/${list.length}…`);
             return d;
         });
-        const isi = list.map(({ x, jenis }, i) => Object.assign(susunPaket(x, jenis, res[i], tahun), { belum: x.umumkan !== true }));
+        const isi = list.map(({ x, jenis, milikLain }, i) => Object.assign(susunPaket(x, jenis, res[i], tahun), { belum: x.umumkan !== true, milikLain: !!milikLain }));
         const pkgs = isi.filter(p => !p.belum);
         pkgs.belum = isi.filter(p => p.belum);
         pkgs.failures = res.failures || [];
         // Draft dan yang sedang direvisi: rinciannya baru dibaca bila paket baru dibuka.
         pkgs.lain = semua.filter(({ x }) => x.umumkan !== true && Number(x.status) !== 2);
         pkgs.idAda = new Set(lp.concat(ls).map(x => String(x.id)));
+        pkgs.idLain = idLain;
+        pkgs.lainGagal = lainGagal;
         return pkgs;
     }
 
@@ -2095,6 +2421,10 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             '... on CreatePaketPenyediaResponse { id kodeRup nama status sumber totalPagu } ... on GenericError { code message reqId } } }',
         RupCreateProgram: 'mutation RupCreateProgram($input: ProgramInput!) { rupCreateProgram(input: $input) { __typename ... on Program { id } ... on GenericError { code message reqId } } }',
         RupUpdateProgram: 'mutation RupUpdateProgram($input: ProgramUpdateInput!) { rupUpdateProgram(input: $input) { __typename ... on Program { id } ... on GenericError { code message reqId } } }',
+        RupRevisePaketPenyediaSatuKeBanyak: 'mutation RupRevisePaketPenyediaSatuKeBanyak($input: RevisePaketPenyediaSatuKeBanyakInput!, $withRealization: Boolean! = false) { ' +
+            'rupRevisePaketPenyediaSatuKeBanyak(input: $input) { __typename ... on RevisePaketPenyediaSatuKeBanyakResponse { pakets { paketId kodeRup nama status totalPagu } ' +
+            'sourcePaketId sourceStatus message announceReminder @include(if: $withRealization) } ' +
+            '... on RealizationValidationError { reqId code message action violations realization { minimumPagu unavailableMessage isUsed summary } } ... on GenericError { code message reqId } } }',
         RupCreateKegiatan: 'mutation RupCreateKegiatan($input: KegiatanInput!) { rupCreateKegiatan(input: $input) { __typename ... on Kegiatan { id } ... on GenericError { code message reqId } } }',
         RupUpdateKegiatan: 'mutation RupUpdateKegiatan($input: KegiatanUpdateInput!) { rupUpdateKegiatan(input: $input) { __typename ... on Kegiatan { id } ... on GenericError { code message reqId } } }',
         RupCreateNodeKL: 'mutation RupCreateNodeKL($input: NodeKLInput!) { rupCreateNodeKL(input: $input) { __typename ... on NodeKL { id } ... on GenericError { code message reqId } } }',
@@ -2105,6 +2435,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     const MUT_OK = {
         RupRevisePaketPenyedia: 'RevisePaketPenyediaResponse', RupInisiasiRevisiPaketBatal: 'InisiasiRevisiPaketBatalResponse',
         RupUpdateManualStrukturAnggaran: 'RupUpdateManualStrukturAnggaranResponse', RupCreatePaketPenyedia: 'CreatePaketPenyediaResponse',
+        RupRevisePaketPenyediaSatuKeBanyak: 'RevisePaketPenyediaSatuKeBanyakResponse',
         RupCreateProgram: 'Program', RupUpdateProgram: 'Program', RupCreateKegiatan: 'Kegiatan', RupUpdateKegiatan: 'Kegiatan',
         RupCreateNodeKL: 'NodeKL', RupUpdateNodeKL: 'NodeKL'
     };
@@ -2268,8 +2599,9 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         return '';
     }
 
-    // Susun input revisi 1→1 dari data SiRUP terbaru + usulan tool.
-    async function buildRevise(p, r, alasan) {
+    // Isian paket menurut SiRUP saat ini, dalam bentuk formulir. Ditolak bila anggarannya
+    // sudah berbeda dari yang ditampilkan panel.
+    async function formTerbaru(p) {
         const [d, jl, blu] = await Promise.all([
             gql(Q_FORM_DETAIL, { input: { id: p.id, tahunAnggaran: p.tahun } }, 'rupPaketPenyediaDetail'),
             jenisIdCache ? Promise.resolve(null) : gql(Q_JENIS, { input: { pagination: { page: 1, perPage: 100 } } }, 'rupJenisPengadaans'),
@@ -2287,6 +2619,25 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         const f = formFromDetail(d, jenisIdCache || {});
         if (f.jenisPengadaan.some(j => !j.jenisPengadaan)) throw new Error('Jenis pengadaan paket tidak dikenali. Revisi lewat formulir SiRUP.');
         f.isSatkerBlu = f.pengadaanDikecualikan === false ? bluCache : false;
+        return f;
+    }
+
+    // Syarat formulir SiRUP untuk setiap baris anggaran yang dikirim.
+    function periksaBaris(list) {
+        for (const x of list) {
+            if (!(+x.pagu >= 1)) throw new Error(`Baris ${x._full} bernilai Rp 0. SiRUP menolak pagu 0: isi pagunya atau keluarkan barisnya.`);
+            const ps = parseMak(x._full);
+            const expect = ps.complete ? `${ps.segs[5]}.${ps.segs[6]}` : '';
+            if (!/^[A-Za-z0-9]{2}\.\d{6}$/.test(x.mak) || (expect && expect !== x.mak)) {
+                throw new Error(`MAK ${x._full} tidak bisa diubah ke bentuk pendek SiRUP dengan pasti. Revisi lewat formulir SiRUP.`);
+            }
+            if (!x.komponen) throw new Error(`Baris ${x._full} tidak punya komponen PKKR. Revisi lewat formulir SiRUP.`);
+        }
+    }
+
+    // Susun input revisi 1→1 dari data SiRUP terbaru + usulan tool.
+    async function buildRevise(p, r, alasan) {
+        const f = await formTerbaru(p);
         // Terapkan usulan pada baris anggaran (dicocokkan per MAK + pagu lama).
         const rows = f.sumberDana.map(x => Object.assign({}, x, { _hapus: false }));
         for (const c of r.changes) {
@@ -2309,15 +2660,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         }
         f.sumberDana = rows.filter(x => !x._hapus);
         if (!f.sumberDana.length) throw new Error('Semua baris anggaran dikeluarkan: gunakan Batal.');
-        for (const x of f.sumberDana) {
-            if (!(+x.pagu >= 1)) throw new Error(`Baris ${x._full} bernilai Rp 0. SiRUP menolak pagu 0: isi pagunya atau keluarkan barisnya.`);
-            const ps = parseMak(x._full);
-            const expect = ps.complete ? `${ps.segs[5]}.${ps.segs[6]}` : '';
-            if (!/^[A-Za-z0-9]{2}\.\d{6}$/.test(x.mak) || (expect && expect !== x.mak)) {
-                throw new Error(`MAK ${x._full} tidak bisa diubah ke bentuk pendek SiRUP dengan pasti. Revisi lewat formulir SiRUP.`);
-            }
-            if (!x.komponen) throw new Error(`Baris ${x._full} tidak punya komponen PKKR. Revisi lewat formulir SiRUP.`);
-        }
+        periksaBaris(f.sumberDana);
         const total = f.sumberDana.reduce((t, x) => t + (+x.pagu || 0), 0);
         if (Math.abs(total - r.newTotal) > 1) throw new Error('Jumlah pagu hasil susunan tidak sama dengan usulan. Revisi lewat formulir SiRUP.');
         const totalJenis = f.jenisPengadaan.reduce((t, j) => t + (+j.jumlahPagu || 0), 0);
@@ -2339,6 +2682,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         const pil = await ensurePilihan(p);
         const blocked = blockedReason(pil, act);
         if (blocked) throw new Error(blocked);
+        await pastikanAkun();
         if (act === 'PEMBATALAN') {
             const input = { tahunAnggaran: Number(p.tahun), jenisPaket: p.jenis === 'PENYEDIA' ? 'PENYEDIA' : 'SWAKELOLA', paketId: String(p.id), alasan: String(alasan).trim() };
             const res = await sendMutation('RupInisiasiRevisiPaketBatal', { input, withRealization: true }, ev);
@@ -2354,9 +2698,10 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         const ingat = typeof res.announceReminder === 'string' ? res.announceReminder.trim() : '';
         const id = res.paketId ? String(res.paketId) : '';
         const umum = Number(res.status) === 3;
-        return { id, umum: umum || !id ? '' : id,
+        const inisiasi = /^Inisiasi/.test(namaStatus(res.status));          // revisi oleh PPK menunggu KPA
+        return { id, umum: umum || inisiasi || !id ? '' : id,
                  msg: `Tersimpan. Paket ${p.id} menjadi ${id || '-'}, pagu ${rpTxt(res.totalPagu)}, status ${namaStatus(res.status)}.` +
-                      (umum ? '' : ' Paket baru ini BELUM DIUMUMKAN: buka di SiRUP, centang "Umumkan Paket", lalu klik "Umumkan Paket Penyedia".') +
+                      (umum ? '' : inisiasi ? ' Revisi ini masih menunggu persetujuan KPA di SiRUP.' : ' Paket baru ini BELUM DIUMUMKAN: buka di SiRUP, centang "Umumkan Paket", lalu klik "Umumkan Paket Penyedia".') +
                       (ingat ? ' ' + ingat : '') };
     }
 
@@ -2408,6 +2753,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         if (!target || target.unread > 0) throw new Error('Sebagian pagu paket belum bisa digolongkan per jenis belanja; Struktur Anggaran tidak disimpan.');
         const pusat = {};
         SA_GROUPS.forEach(g => { pusat[g.field] = Math.round(target[g.key] || 0); });
+        await pastikanAkun(true);
         const res = await sendMutation('RupUpdateManualStrukturAnggaran', { input: { tahunAnggaran: Number(tahun), pusat } }, ev);
         if (res.success === false) throw new Error(res.message || 'Struktur Anggaran gagal diperbarui.');
         return res.message || 'Struktur Anggaran berhasil diperbarui.';
@@ -2553,6 +2899,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
 
     // Jalankan rencana satu per satu; berhenti di kesalahan pertama.
     async function applyPkkrPlan(tahun, plan, ev, onStep) {
+        await pastikanAkun(true);
         const idOf = new Map();               // key -> id node Manual (lama & baru)
         const delegOf = new Map();
         for (const s of plan.steps) {
@@ -2616,17 +2963,19 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     const MAKS_TEKS = 255;                    // batas volume dan alasan di formulir SiRUP
 
     // SiRUP membuka "Buat Paket" hanya untuk PPK dan Admin RUP, dan menutupnya bila input
-    // tahun itu dikunci atau satkernya memakai RUP integrasi. '' = boleh.
+    // tahun itu dikunci atau satkernya memakai RUP integrasi. tutup '' = boleh menyimpan.
+    // KPA tidak mendapat "Buat Paket"; ia memakai revisi satu ke banyak atau menitipkan isiannya ke PPK (titip).
     async function aksesBuat(tahun) {
         const n = await gql(Q_AKSES, { input: Number(tahun) }, 'rupUserContext');
-        const peran = String(n.realRole || '');
+        const peran = jenisPeran(n.realRole);
         const ia = n.inputAccess || {};
-        if (/^ADMIN_?RUP/i.test(peran)) return 'Akun Admin RUP harus memilih PPK untuk setiap paket, dan pilihan itu hanya ada di formulir SiRUP. Unduh daftarnya, lalu buat paketnya di SiRUP.';
-        if (!/^PPK/i.test(peran)) return `SiRUP hanya membuka pembuatan paket untuk PPK dan Admin RUP, sedangkan akun ini ${peran || 'tidak terbaca perannya'}. Unduh daftarnya untuk PPK, atau minta PPK membuka tool ini dengan akunnya.`;
-        if (ia.__typename !== 'InputAccess') return 'Izin input RUP tahun ini tidak terbaca dari SiRUP.';
-        if (ia.isLocked) return `Input RUP TA ${tahun} sedang dikunci di SiRUP.`;
-        if (ia.isSatkerIntegrasi) return 'Satker ini memakai RUP integrasi, jadi paket tidak dibuat manual di SiRUP.';
-        return '';
+        const tolak = (tutup) => ({ tutup, titip: false });
+        if (peran === 'ADMIN_RUP') return tolak('Akun Admin RUP harus memilih PPK untuk setiap paket, dan pilihan itu hanya ada di formulir SiRUP. Unduh daftarnya, lalu buat paketnya di SiRUP.');
+        if (peran !== 'PPK' && peran !== 'KPA') return tolak(`SiRUP hanya membuka pembuatan paket untuk PPK dan Admin RUP, sedangkan akun ini ${n.realRole || 'tidak terbaca perannya'}. Unduh daftarnya untuk PPK, atau minta PPK membuka tool ini dengan akunnya.`);
+        if (ia.__typename !== 'InputAccess') return tolak('Izin input RUP tahun ini tidak terbaca dari SiRUP.');
+        if (ia.isLocked) return tolak(`Input RUP TA ${tahun} sedang dikunci di SiRUP.`);
+        if (ia.isSatkerIntegrasi) return tolak('Satker ini memakai RUP integrasi, jadi paket tidak dibuat manual di SiRUP.');
+        return { tutup: '', titip: peran === 'KPA' };
     }
 
     let acuanCache = null;                    // { tahun, data }
@@ -2652,6 +3001,27 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         data.apbn = apbn[0].id;
         acuanCache = { tahun, data };
         return data;
+    }
+
+    // Pagu terpakai tiap komponen menurut SiRUP dikurangi paket yang terlihat oleh akun ini.
+    // Lebih = ada paket yang tidak terlihat, misalnya Draft milik PPK lain. Hasil: Map kode → rupiah.
+    function paguTakTerlihat(acuan, pk) {
+        const kode5 = (x) => String(x.kode || '').trim();
+        const nodeDi = new Map(), jumlah = new Map(), ragu = new Set(), hasil = new Map();
+        const tambah = (id, rp) => jumlah.set(id, (jumlah.get(id) || 0) + rp);
+        acuan.komponen.forEach(k => nodeDi.set(kode5(k), (nodeDi.get(kode5(k)) || []).concat(String(k.id))));
+        pk.forEach(p => p.lines.forEach(l => {
+            const k5 = l.segs.slice(0, 5).join('.'), node = nodeDi.get(k5) || [];
+            if (l.pkkrId) tambah(l.pkkrId, l.pagu);
+            else if (node.length === 1) tambah(node[0], l.pagu);
+            else ragu.add(k5);
+        }));
+        for (const k of acuan.komponen) {
+            if (k.totalPagu == null || k.sisaPagu == null || ragu.has(kode5(k))) continue;
+            const rp = Number(k.totalPagu) - Number(k.sisaPagu) - (jumlah.get(String(k.id)) || 0);
+            if (rp > 1) hasil.set(kode5(k), (hasil.get(kode5(k)) || 0) + rp);
+        }
+        return hasil;
     }
 
     // Kode sumber dana RKA (RM, PNP, BLU, …) → pilihan "Asal Dana" SiRUP; namanya memuat kode itu dalam kurung.
@@ -2781,9 +3151,10 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     async function pastikanDaftarSama() {
         const sort = { field: 'AUDITUPDATE', direction: 'DESCENDING' };
         const input = { filter: { tahunAnggaran: ctx.tahun }, sort };
-        const [a, b] = await Promise.all([gqlAllPages(Q.listPenyedia, 'rupKelolaPaketPenyedia', input, PER_PAGE_PAKET),
-                                          gqlAllPages(Q.listSwakelola, 'rupKelolaPaketSwakelola', input, PER_PAGE_PAKET)]);
-        const baru = a.concat(b).filter(x => x.aktif !== false && !state.idAda.has(String(x.id)));
+        const [a, b, c] = await Promise.all([gqlAllPages(Q.listPenyedia, 'rupKelolaPaketPenyedia', input, PER_PAGE_PAKET),
+                                             gqlAllPages(Q.listSwakelola, 'rupKelolaPaketSwakelola', input, PER_PAGE_PAKET),
+                                             daftarPublik(ctx.tahun)]);
+        const baru = a.concat(b, c.map(q => q.x)).filter(x => x.aktif !== false && !state.idAda.has(String(x.id)) && !state.idLain.has(String(x.id)));
         if (baru.length) throw new Error(`Ada ${baru.length} paket di SiRUP yang belum ada di daftar tool (${baru.slice(0, 3).map(x => x.id).join(', ')}). Belum ada yang disimpan. Tekan "Baca ulang" supaya tidak membuat paket ganda.`);
     }
 
@@ -2795,8 +3166,9 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         if (h) throw belum(h);
         let input;
         try {
-            const tutup = await aksesBuat(ctx.tahun);
-            if (tutup) throw new Error(tutup);
+            await pastikanAkun();
+            const akses = await aksesBuat(ctx.tahun);
+            if (akses.tutup || akses.titip) throw new Error(akses.tutup || 'Akun KPA tidak bisa membuat paket di SiRUP. Unduh berkasnya untuk disimpan PPK.');
             await pastikanDaftarSama();
             const k = komponenBaru(await muatAcuan(ctx.tahun), u.key);
             if (k.err) throw new Error(k.err);
@@ -2807,7 +3179,73 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         const id = String(res.id);
         state.idAda.add(id);
         return { id, msg: `Tersimpan sebagai paket ${id}, pagu ${rpTxt(res.totalPagu != null ? res.totalPagu : u.pagu)}, status ${namaStatus(res.status)}. ` +
-                          'Lanjutkan di SiRUP: periksa isinya, finalkan, lalu umumkan.' };
+                          'Lanjutkan di SiRUP: periksa isinya dan finalkan; setelah itu KPA yang mengumumkan.' };
+    }
+
+    // ─── KPA: paket baru lewat revisi satu ke banyak ─────────────────────────
+    // KPA tidak mendapat "Buat Paket", tetapi boleh merevisi satu paket terumumkan menjadi
+    // beberapa paket, dan di formulir itu komponen, MAK, dan pagu tiap paket bebas diisi.
+    // Paket pertama selalu paket induk tanpa perubahan (di SiRUP: "penerus identik");
+    // usulan menjadi paket kedua dan seterusnya. Kode RUP induk berganti.
+    const Q_REALISASI = 'query RupPaketRealization($input: PaketRealizationInput!) { rupPaketRealization(input: $input) { __typename ' +
+        '... on PaketRealization { isValidationEnabled isAvailable unavailableMessage isUsed summary realizationValue } ' + GENERIC + ' } }';
+
+    // Paket yang bisa jadi induk, komponen yang sama dengan usulan lebih dulu.
+    function calonInduk(daftar) {
+        const k5 = (segs) => segs.slice(0, 5).join('.');
+        const mau = new Set(daftar.map(u => k5(u.key.split('.'))));
+        const bisa = state.rup.filter(p => p.jenis === 'PENYEDIA' && !p.milikLain && !p.detailError && !sync.nwKunci.has('induk:' + p.id) && p.lines.length &&
+            p.lines.every(l => l.pagu >= 1 && l.pkkrId && /\.[A-Za-z0-9]{2}\.\d{6}$/.test(String(l.mak || ''))));
+        const rec = (p) => { const r = state.analysis && state.analysis.pkg.get(p.id); return r ? r.rec : ''; };
+        const urut = (a, b) => (rec(a) === 'TETAP' ? 0 : 1) - (rec(b) === 'TETAP' ? 0 : 1) || a.total - b.total;
+        const sama = bisa.filter(p => p.lines.some(l => mau.has(k5(l.segs)))).sort(urut);
+        return { sama, lain: bisa.filter(p => !sama.includes(p)).sort(urut) };
+    }
+
+    // Boleh tidaknya paket ini jadi induk, ditanyakan langsung ke SiRUP. Hasil: isian induknya.
+    async function periksaInduk(p) {
+        state.pilihan.delete(p.id);
+        const [pil, nyata, f] = await Promise.all([ensurePilihan(p),
+            gql(Q_REALISASI, { input: { paketId: String(p.id), tahunAnggaran: Number(p.tahun), jenisPaket: 'PENYEDIA' } }, 'rupPaketRealization'), formTerbaru(p)]);
+        const tutup = pil.canRevise === false ? pil.validationMessage || 'Paket ini tidak bisa direvisi di SiRUP.' : pil.isMultiYears ? 'Paket tahun jamak tidak bisa jadi induk.' : blockedReason(pil, 'SATU_KE_BANYAK');
+        if (tutup) throw new Error(tutup);
+        if (nyata.isUsed) throw new Error(`Paket ini sudah punya transaksi (${nyata.summary || 'realisasi ' + rpTxt(nyata.realizationValue)}). Pilih induk lain.`);
+        periksaBaris(f.sumberDana);
+        return f;
+    }
+
+    async function pecahInduk(p, daftar, alasan, ev) {
+        const belum = (m) => Object.assign(new Error(m), { pasti: true });
+        let input;
+        try {
+            if (!String(alasan || '').trim()) throw new Error('Alasan revisi wajib diisi.');
+            if (!daftar.length) throw new Error('Pilih paling sedikit satu usulan.');
+            for (const { u, f } of daftar) {
+                const kurang = kurangnya(f), h = halangan(u, f);
+                if (kurang.length || h) throw new Error(`${f.namaPaket}: ${h || 'lengkapi dulu ' + kurang.join(', ')}.`);
+            }
+            await pastikanAkun(true);
+            const akses = await aksesBuat(ctx.tahun);
+            if (akses.tutup || !akses.titip) throw new Error(akses.tutup || 'Jalur ini hanya untuk akun KPA.');
+            await pastikanDaftarSama();
+            const acuan = await muatAcuan(ctx.tahun);
+            for (const { u, f } of daftar) {
+                const k = komponenBaru(acuan, u.key);
+                if (k.err || !k.opsi.some(x => x.id === f.sumberDana[0].komponen)) throw new Error(k.err || `${f.namaPaket}: komponen PKKR yang dipilih tidak ada lagi di SiRUP. Tekan "Baca ulang".`);
+            }
+            const induk = await periksaInduk(p);
+            input = { paketId: String(p.id), tahunAnggaran: Number(p.tahun), alasan: String(alasan).trim(), pakets: [induk].concat(daftar.map(x => x.f)).map(reviseInputFromForm) };
+        } catch (e) { throw belum(e.message); }
+        const res = await sendMutation('RupRevisePaketPenyediaSatuKeBanyak', { input, withRealization: true }, ev);
+        const hasil = res.pakets || [], ids = hasil.map(x => String((x && x.paketId) || ''));
+        if (ids.length !== input.pakets.length || new Set(ids).size !== ids.length || ids.some(x => !x)) {
+            throw new Error(`SiRUP menerima revisi paket ${p.id}, tetapi balasannya memuat ${ids.filter(Boolean).length} dari ${input.pakets.length} paket. Periksa di SiRUP, lalu tekan "Baca ulang" sebelum mencoba lagi.`);
+        }
+        ids.forEach(x => state.idAda.add(x));
+        const ingat = typeof res.announceReminder === 'string' ? res.announceReminder.trim() : '';
+        const semuaUmum = hasil.every(x => Number(x.status) === 3);
+        return { ids, msg: `Tersimpan. Paket ${p.id} menjadi ${ids.length} paket: ${hasil.map(x => `${x.paketId} (${namaStatus(x.status)})`).join(', ')}.` +
+            (semuaUmum ? '' : ` Umumkan ${ids.length} paket itu di SiRUP; sebelum itu belum ada yang terumumkan.`) + (ingat ? ' ' + ingat : '') };
     }
 
     // Paket Draft dan yang sedang direvisi: belum terumumkan, tetapi kebutuhannya sudah disiapkan.
@@ -5136,6 +5574,14 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
 #srx-ws .srx-sheet .nw-yakin td { padding: 3px 0; border: 0; white-space: normal; }
 #srx-ws .srx-sheet .nw-cek li { margin-bottom: 5px; }
 #srx-ws .srx-sheet .nw-cek ul { max-height: 260px; }
+#srx-ws .srx-sheet .nw-judul { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+#srx-ws .srx-sheet .nw-induk { margin: 8px 0 4px; }
+#srx-ws .srx-sheet .nw-induk .nw-c { align-items: flex-start; }
+#srx-ws .srx-sheet .nw-pecah th,
+#srx-ws .srx-sheet .nw-pecah td { text-align: left; vertical-align: top; }
+#srx-ws .srx-sheet .nw-pecah td:first-child { white-space: normal; min-width: 260px; }
+#srx-ws .srx-sheet .nw-pecah th:last-child,
+#srx-ws .srx-sheet .nw-pecah td.rp { text-align: right; }
 
 #srx-ws .srx-sheet .sy-foot {
   display: flex;
@@ -5257,6 +5703,12 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         return openSirup(`${listPath(p)}?search=${encodeURIComponent(p.id)}&page=1`, p.tahun);
     }
 
+    // Paket satker yang tidak ada di daftar kelola akun ini: bagi PPK berarti milik PPK lain;
+    // bagi KPA, SiRUP tidak menampilkannya dan sebabnya tidak diketahui.
+    const ketLain = () => (jenisPeran(ctx.role) === 'PPK'
+        ? { tag: 'PPK lain', sendiri: 'milik akun ini', hitung: 'milik PPK lain', tip: 'Paket ini hanya bisa direvisi atau dibatalkan oleh PPK pemiliknya' }
+        : { tag: 'Hanya di daftar publik', sendiri: 'ada di daftar akun ini', hitung: 'hanya ada di daftar publik satker', tip: 'Paket satker ini sudah terumumkan, tetapi SiRUP tidak menampilkannya di daftar kelola akun ini' });
+
     async function ensurePilihan(p) {
         if (state.pilihan.has(p.id)) return state.pilihan.get(p.id);
         const q = p.jenis === 'PENYEDIA' ? Q.pilihanPenyedia : Q.pilihanSwakelola;
@@ -5279,7 +5731,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         while (pilRunning < 3 && pilQueue.length) {
             const id = pilQueue.shift();
             const p = state.rup.find(x => x.id === id);
-            if (!p) continue;
+            if (!p || p.milikLain) continue;
             pilRunning++;
             ensurePilihan(p).catch(() => null).then(() => {
                 pilRunning--;
@@ -5345,8 +5797,8 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
   <span class="srx-brand">${esc(APP_TITLE)}<span class="srx-ver">v${APP_VERSION}</span></span>
   <span class="srx-satker" id="srx-satker">Membaca konteks login SiRUP…</span>
   <label class="srx-lbl">TA <select id="srx-year" aria-label="Tahun anggaran" disabled></select></label>
-  <button type="button" class="srx-btn" data-srx-pick="srx-file" title="Excel RKA-K/L per satker atau Laporan FA Detail (16 Segmen) dari SAKTI">Pilih file…</button>
-  <input type="file" id="srx-file" accept=".xlsx" multiple hidden>
+  <button type="button" class="srx-btn" data-srx-pick="srx-file" title="RKA-K/L per satker atau Laporan FA Detail (16 Segmen) dari SAKTI, Excel atau PDF">Pilih file…</button>
+  <input type="file" id="srx-file" accept=".xlsx,.pdf" multiple hidden>
   <button type="button" class="srx-btn" data-srx-pick="srx-dir" title="Folder berisi file semua satker: file satker login dipilih otomatis">Pilih folder…</button>
   <input type="file" id="srx-dir" webkitdirectory hidden>
   <span class="srx-spacer"></span>
@@ -5379,7 +5831,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
 <div class="srx-pop" id="srx-pop" role="dialog" aria-modal="false" hidden></div>
 <div class="srx-sheet" id="srx-sync" role="dialog" aria-modal="true" aria-label="Paket baru, Struktur Anggaran, dan PKKR" hidden></div>
 <div class="srx-toast" id="srx-toast" role="status" hidden></div>
-<div class="srx-foot">SiRUP hanya berubah lewat tombol "Simpan ke SiRUP", satu paket atau satu bagian per klik, setelah perubahannya Anda periksa.</div>`;
+<div class="srx-foot">SiRUP hanya berubah lewat tombol "Simpan ke SiRUP", satu revisi atau satu bagian per klik, setelah perubahannya Anda periksa.</div>`;
         scrim.appendChild(ws);
         document.body.appendChild(scrim);
         scrimAktif = scrim;
@@ -5544,7 +5996,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
 
     function renderTop() {
         $('#srx-satker').textContent = (ctx.satkerKode ? ctx.satkerKode + ' · ' : '') + (ctx.satkerName || '(satker tidak terbaca)') +
-                                        (ctx.role ? ' · ' + ctx.role : '');
+                                        (ctx.role ? ' · ' + namaPeran(ctx.role) : '');
         $('#srx-satker').title = $('#srx-satker').textContent;
         const sel = $('#srx-year');
         const years = ctx.tahunAktif.length ? ctx.tahunAktif : [ctx.tahun];
@@ -5567,7 +6019,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             if (fileList && fileList.length) setFileStatus('File yang dipilih kosong (0 byte). Bila tersimpan di OneDrive, buka dulu file itu supaya terunduh, lalu pilih lagi.', 'bad');
             return;
         }
-        if (!ctx.satkerKode) { setFileStatus('Kode satker login belum terbaca; tunggu sebentar lalu pilih file lagi.', 'bad'); return; }
+        if (!ctx.satkerKode) { setFileStatus('Kode satker akun ini belum terbaca dari SiRUP. Tunggu sebentar lalu pilih file lagi; bila tetap begini, muat ulang halaman SiRUP.', 'bad'); return; }
         const pick = chooseFile(files);
         if (pick.error) { setFileStatus(pick.error, 'bad'); return; }
         setFileStatus(`Membaca ${pick.file.name} (${fmtBytes(pick.file.size)})…`);
@@ -5630,6 +6082,8 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         state.belum = [];
         state.lain = [];
         state.idAda = new Set();
+        state.idLain = new Set();
+        state.lainGagal = '';
         state.rupError = '';
         state.pilihan.clear();
         state.focus = -1;
@@ -5643,8 +6097,11 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             state.belum = pk.belum || [];
             state.lain = pk.lain || [];
             state.idAda = pk.idAda || new Set();
+            state.idLain = pk.idLain || new Set();
+            state.lainGagal = pk.lainGagal || '';
             state.rupTahun = tahun;
             if (pk.failures.length) state.rupError = `${pk.failures.length} paket gagal dibaca rincian anggarannya (ditandai "Cek manual").`;
+            if (state.lainGagal) state.rupError += `${state.rupError ? ' ' : ''}Daftar publik paket satker gagal dibaca (${state.lainGagal}), jadi belanja yang sudah dipaketkan di luar daftar akun ini tampak belum berpaket.`;
         } catch (e) {
             console.error(e);
             if (token === state.rupToken) state.rupError = e.message;
@@ -5662,21 +6119,23 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     // false = tidak bisa dipastikan, daftar harus dimuat ulang.
     async function segarkanPaket(p, hasil) {
         const token = state.rupToken;
-        let baru = null;
+        let baru = [];
         if (!hasil.hilang) {
-            if (!hasil.id) return false;
-            baru = await bacaPaket(p, hasil.id);
-            if (!baru) return false;
-            state.idAda.add(String(hasil.id));
+            const ids = hasil.ids || (hasil.id ? [hasil.id] : []);
+            if (!ids.length) return false;
+            baru = await Promise.all(ids.map(id => bacaPaket(p, id)));
+            if (baru.some(x => !x)) return false;
+            ids.forEach(id => state.idAda.add(String(id)));
         }
+        const umum = baru.filter(x => !x.belum), belum = baru.filter(x => x.belum);
         if (token !== state.rupToken || state.rupLoading) return true;       // daftar sudah/sedang diganti
         const i = state.rup.findIndex(x => x.id === p.id);
         if (i < 0) return false;
         const next = state.rup.slice();
         next.failures = state.rup.failures || [];
-        next.splice(i, 1, ...(baru && !baru.belum ? [baru] : []));
+        next.splice(i, 1, ...umum);
         state.rup = next;
-        if (baru && baru.belum) state.belum = [baru].concat(state.belum.filter(x => x.id !== baru.id));
+        if (belum.length) state.belum = belum.concat(state.belum.filter(x => !belum.some(y => y.id === x.id)));
         state.pilihan.delete(p.id);
         reanalyze();
         if (pop && !pop.busy && !pop.done) renderPop();                      // tombolnya ikut pindah
@@ -5688,7 +6147,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     // tetapi tidak ikut dihitung sebagai paket terumumkan.
     function sanding() {
         const A = analyze(state.rka, state.rup.concat(state.belum));
-        for (const p of state.belum) {
+        for (const p of state.belum.concat(state.rup.filter(x => x.milikLain))) {      // usulan yang bisa dikerjakan akun ini saja
             const r = A.pkg.get(p.id);
             if (r && A.counts && A.counts[r.rec]) A.counts[r.rec]--;
         }
@@ -5756,7 +6215,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
     <path d="M14 2v6h6"/><path d="M12 18v-7"/><path d="m9 14 3-3 3 3"/></svg></div>
   <h2 class="srx-drop-title">Mulai dengan RKA-K/L atau FA Detail</h2>
-  <p class="srx-drop-desc">Seret Excel <b>RKA-K/L per satker</b> atau <b>Laporan FA Detail (16 Segmen)</b> dari SAKTI ke sini.</p>
+  <p class="srx-drop-desc">Seret <b>RKA-K/L per satker</b> atau <b>Laporan FA Detail (16 Segmen)</b> dari SAKTI ke sini, bentuk Excel atau PDF.</p>
   <div class="srx-drop-actions">
     <button type="button" class="srx-btn primary" data-srx-pick="srx-file">Pilih file…</button>
     <button type="button" class="srx-btn" data-srx-pick="srx-dir">Pilih folder…</button>
@@ -5900,7 +6359,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         } else {
             pkgs = state.rup.slice();
             head.innerHTML = allHeadHtml(A, pkgs);
-            pkgs = state.recFilter ? pkgs.filter(p => (A.pkg.get(p.id) || {}).rec === state.recFilter) : state.belum.concat(pkgs);
+            pkgs = state.recFilter ? pkgs.filter(p => !p.milikLain && (A.pkg.get(p.id) || {}).rec === state.recFilter) : state.belum.concat(pkgs);
         }
         const taFile = state.file ? fileTahun() : 0;
         if (taFile && taFile !== ctx.tahun) {
@@ -5915,6 +6374,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             const pa = pairIds.has(a.id) ? 0 : 1, pb = pairIds.has(b.id) ? 0 : 1;
             if (pa !== pb) return pa - pb;
             if (!a.belum !== !b.belum) return a.belum ? -1 : 1;
+            if (!a.milikLain !== !b.milikLain) return a.milikLain ? 1 : -1;
             const ra = REC[(A.pkg.get(a.id) || {}).rec || 'NONE'].order, rb = REC[(A.pkg.get(b.id) || {}).rec || 'NONE'].order;
             return ra - rb || b.total - a.total;
         });
@@ -5946,9 +6406,11 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         const parts = [chip('', 'Semua', pkgs.length)];
         if (state.rka) for (const k of ['BATAL', 'PECAH', 'REVISI', 'CEK', 'TETAP']) if (c[k]) parts.push(chip(k, CHIP_LABEL[k], c[k]));
         const tot = pkgs.reduce((t, p) => t + p.total, 0);
+        const lain = pkgs.filter(p => p.milikLain).length;
         return `<div class="srx-fh"><div class="srx-summary"><span class="srx-summary-title">${pkgs.length} paket terumumkan · TA ${esc(String(ctx.tahun))}</span>` +
             `<span class="srx-summary-total">${rpTxt(tot)}</span></div>` +
             (state.rka ? `<div class="srx-chips" aria-label="Saring menurut usulan">${parts.join('')}</div>` : '') +
+            (lain ? `<div class="srx-hint">${pkgs.length - lain} ${ketLain().sendiri}, ${lain} ${ketLain().hitung} (hanya dibaca, supaya belanjanya tidak dikira belum berpaket).</div>` : '') +
             (state.belum.length ? `<div class="srx-yearwarn srx-belum">${state.belum.length} paket Final Draft (${rpTxt(state.belum.reduce((t, p) => t + p.total, 0))}) ` +
                 'belum diumumkan, jadi tidak termasuk hitungan di atas. Paketnya ada di urutan teratas.</div>' : '') +
             `<div class="srx-hint">${state.rka
@@ -6020,7 +6482,15 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             return `<div class="srx-card" data-id="${esc(p.id)}">` +
                 `<div class="c-row"><div class="c-name">${esc(p.nama)}</div><div class="c-total">${rpTxt(p.total)}</div></div>` +
                 `<div class="c-row c-sub"><span class="c-meta" title="${esc(maks)}">${meta}</span><span class="srx-tag rec-REVISI">Belum diumumkan</span></div>` +
-                '<div class="c-act"><button type="button" class="srx-act is-rec" data-act="UMUMKAN" title="Buka paket ini di daftar SiRUP, lalu centang Umumkan Paket">Umumkan di SiRUP ↗</button></div></div>';
+                (jenisPeran(ctx.role) === 'PPK' ? '<div class="c-sum">Menunggu diumumkan KPA di SiRUP.</div></div>'
+                    : '<div class="c-act"><button type="button" class="srx-act is-rec" data-act="UMUMKAN" title="Buka paket ini di daftar SiRUP, lalu centang Umumkan Paket">Umumkan di SiRUP ↗</button></div></div>');
+        }
+        if (p.milikLain) {
+            return `<div class="srx-card" data-id="${esc(p.id)}">` +
+                `<div class="c-row"><div class="c-name">${esc(p.nama)}</div><div class="c-total">${rpTxt(p.total)}</div></div>` +
+                `<div class="c-row c-sub"><span class="c-meta" title="${esc(maks)}">${meta}</span>` +
+                (isPair ? '<span class="srx-tag pair" title="Nama atau nilainya mirip item RKA yang ditunjuk">↔ pasangan</span>' : '') +
+                '<span class="srx-tag rec-TETAP" title="' + esc(ketLain().tip) + '">' + esc(ketLain().tag) + '</span></div></div>';
         }
         const sum = cardSummary(r);
         const tag = TAG_LABEL[r.rec] ? `<span class="srx-tag rec-${r.rec}">${esc(TAG_LABEL[r.rec])}</span>` : '';
@@ -6390,7 +6860,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             (!batal && rows.length ? `<table class="pop-diff">${rowHtml}</table>` : '') +
             `<label class="pop-field" for="srx-alasan">Alasan revisi <span>(wajib, tercatat di SiRUP)</span></label>` +
             `<textarea id="srx-alasan" rows="3" maxlength="500"${pop.busy || pop.done ? ' disabled' : ''}>${esc(pop.alasan)}</textarea>` +
-            `<p class="pop-warn">Langsung tersimpan di SiRUP atas nama akun yang sedang login${ctx.role ? ' (' + esc(ctx.role) + ')' : ''}. ` +
+            `<p class="pop-warn">Langsung tersimpan di SiRUP atas nama akun yang sedang login${ctx.role ? ' (' + esc(namaPeran(ctx.role)) + ')' : ''}. ` +
             (batal ? 'Paket yang sudah batal hanya bisa diaktifkan kembali dengan persetujuan PA/KPA.'
                    : 'Paket lama langsung diganti paket baru berstatus Final Draft, dan paket baru itu masih harus Anda umumkan di SiRUP. Hanya anggaran di atas yang berubah; lokasi, jadwal, metode, dan isian lainnya tetap.' +
                      (/@\s*\d/.test(p.uraian || '') ? ' Rincian item di uraian dan spesifikasi pekerjaan juga tetap seperti sekarang, jadi bisa tidak sama lagi dengan pagu baru.' : '')) + '</p>' +
@@ -6634,7 +7104,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
                                   LINE_TEXT[L.status] || L.status, pr, L.rkaPagu != null ? L.rkaPagu : null,
                                   info ? info.akunPagu : null, info ? info.rupSum : null, r.label,
                                   ch ? (ch.hapus ? 'hapus baris' : (ch.newMak && ch.newMak !== ch.mak ? 'MAK ' + ch.newMak + '; ' : '') + 'pagu ' + Math.round(ch.neu).toLocaleString('id-ID')) : '',
-                                  r.changes.length ? r.newTotal : null, r.reasons.join(' | ')];
+                                  r.changes.length ? r.newTotal : null, (p.milikLain ? [ketLain().tag] : []).concat(r.reasons).join(' | ')];
                     [4, 6, 9, 10, 11, 14].forEach(c => { row.getCell(c).numFmt = '#,##0'; });
                     row.alignment = { vertical: 'top', wrapText: true };
                 }
@@ -6712,7 +7182,12 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         return '';
     }
 
+    // PKKR dan Struktur Anggaran milik KPA. PPK hanya melihat komponen yang didelegasikan, jadi
+    // sisa pohon PKKR akan tampak belum ada dan diusulkan sebagai node baru (ganda).
+    const bukanKpa = () => jenisPeran(ctx.role) !== 'KPA';
+
     async function loadPk(force) {
+        if (bukanKpa()) { sync.pk = null; sync.pkErr = ''; renderSync(); return; }
         const prob = pkYearProblem();
         if (prob) { sync.pkErr = ''; renderSync(); return; }
         if (!force && sync.pk && sync.pk.tahun === ctx.tahun && sync.pk.rka === state.rka) return;
@@ -6756,7 +7231,9 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             (rka ? `<td class="ref">${rpTxt(c)}</td>` : '') + '</tr>';
         const list = ids => ids.slice(0, 6).join(', ') + (ids.length > 6 ? ', …' : '');
         const overAll = !!rka && totNew > rka._all + 1;
-        const blocked = overAll
+        const blocked = state.lainGagal
+            ? `Daftar publik paket satker gagal dibaca (${state.lainGagal}), jadi jumlah paket terumumkan di atas bisa kurang. Tekan "Baca ulang"; Struktur Anggaran belum bisa disimpan.`
+            : overAll
             ? `Paket terumumkan (Rp ${numTxt(totNew)}) melebihi seluruh pagu belanja akun 52–58 di file RKA (Rp ${numTxt(rka._all)}), jadi pasti ada paket ganda ` +
               'atau paket yang seharusnya dibatalkan. Selesaikan usulan Batal/Revisi di panel kanan dulu; Struktur Anggaran belum bisa disimpan.'
             : s.target.unread > 0
@@ -6782,8 +7259,9 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         if (blocked) html += `<p class="sy-block">${esc(blocked)}</p>`;
         else if (!diffAny) html += '<p class="sy-ok">Struktur Anggaran sudah sama dengan paket terumumkan.</p>';
         if (sync.saConfirm && !blocked && diffAny) {
-            html += `<p class="sy-warn">Simpan Struktur Anggaran TA ${s.tahun} sesuai kolom "Paket terumumkan"? Langsung tersimpan di SiRUP atas nama akun yang sedang login${ctx.role ? ' (' + esc(ctx.role) + ')' : ''}.</p>`;
+            html += `<p class="sy-warn">Simpan Struktur Anggaran TA ${s.tahun} sesuai kolom "Paket terumumkan"? Langsung tersimpan di SiRUP atas nama akun yang sedang login${ctx.role ? ' (' + esc(namaPeran(ctx.role)) + ')' : ''}.</p>`;
         }
+        if (bukanKpa()) return html + '<p class="sy-block">Struktur Anggaran hanya bisa diperbarui oleh akun KPA. Tabel ini untuk dilihat saja.</p><div class="sy-foot"><button type="button" class="srx-btn" data-sync="sa-reload">Baca ulang</button></div>';
         if (sync.saMsg) html += `<p class="sy-msg${sync.saBad ? ' bad' : ''}" role="status">${esc(sync.saMsg)}</p>`;
         html += '<div class="sy-foot">';
         if (sync.saConfirm && !blocked && diffAny) {
@@ -6797,6 +7275,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     }
 
     function pkHtml() {
+        if (bukanKpa()) return `<p class="sy-block">PKKR hanya bisa disesuaikan lewat akun KPA. Akun ini (${esc(namaPeran(ctx.role) || 'peran tidak terbaca')}) hanya melihat sebagian PKKR, jadi perbandingannya dengan file RKA tidak lengkap.</p>`;
         const prob = pkYearProblem();
         if (prob) return `<p class="sy-status">${esc(prob)}</p>`;
         if (sync.pkLoading) return `<p class="sy-status">${esc(sync.pkProgress || 'Membaca PKKR…')}</p>`;
@@ -6847,7 +7326,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         }
         if (sync.pkConfirm && steps.length) {
             html += `<p class="sy-warn">Jalankan ${steps.length} langkah di atas berurutan? Setiap langkah langsung tersimpan di SiRUP atas nama akun yang sedang login` +
-                `${ctx.role ? ' (' + esc(ctx.role) + ')' : ''}, dengan alasan revisi "Penambahan Anggaran" atau "Pengurangan Anggaran". Proses berhenti di langkah pertama yang ditolak.</p>`;
+                `${ctx.role ? ' (' + esc(namaPeran(ctx.role)) + ')' : ''}, dengan alasan revisi "Penambahan Anggaran" atau "Pengurangan Anggaran". Proses berhenti di langkah pertama yang ditolak.</p>`;
         }
         if (sync.pkMsg) html += `<p class="sy-msg${sync.pkBad ? ' bad' : ''}" role="status">${esc(sync.pkMsg)}</p>`;
         html += '<div class="sy-foot">';
@@ -6905,7 +7384,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             return;
         }
         if (/^nw-/.test(what)) { onNwClick(what, b, e); return; }
-        if (what === 'sa-reload') { loadSa(true); return; }
+        if (what === 'sa-reload') { if (state.lainGagal) loadRupFor(ctx.tahun); else loadSa(true); return; }
         if (what === 'pk-reload') { sync.pkDone = false; loadPk(true); return; }
         if (what === 'sa-apply') { sync.saConfirm = true; sync.saMsg = ''; renderSync(); return; }
         if (what === 'sa-back') { sync.saConfirm = false; renderSync(); return; }
@@ -6955,12 +7434,12 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     }
 
     // ─── Tab "Paket baru": usulan dari RKA ───────────────────────────────────
-    // Semua peran bisa melihat dan mengunduh usulannya. Formulir isian dan tombol
-    // "Simpan ke SiRUP" hanya muncul bila SiRUP mengizinkan akun ini membuat paket.
+    // Semua peran bisa melihat dan mengunduh usulannya. PPK mengisi dan menyimpan sebagai Draft;
+    // KPA mengisi, lalu menyimpannya lewat revisi satu ke banyak atau menitipkan berkasnya ke PPK.
     const JADWAL_KOSONG = () => ({ jadwalPemilihan: { awal: '', akhir: '' }, jadwalKontrak: { awal: '', akhir: '' }, jadwalPemanfaatan: { awal: '', akhir: '' } });
     Object.assign(sync, {
         nw: null, nwLoading: false, nwErr: '', nwProgress: '', nwBusy: false, nwBuka: '', nwYakin: false, nwMsg: '', nwBad: false,
-        nwCara: new Map(), nwIsi: new Map(), nwKunci: new Set(), nwJadi: [], nwJadwal: JADWAL_KOSONG(), nwCari: ''
+        nwCara: new Map(), nwBerkas: null, nwIsi: new Map(), nwKunci: new Set(), nwJadi: [], nwJadwal: JADWAL_KOSONG(), nwCari: '', nwInduk: null, nwIndukJadi: ''
     });
 
     function nwTahunSalah() {
@@ -6979,6 +7458,17 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         const pk = state.rup.concat(state.belum, n.draf);
         n.rup = state.rup; n.belum = state.belum;
         n.hasil = cariPaketBaru(state.rka, analyze(state.rka, pk), pk, sync.nwCara);
+        n.hasil.takTerlihat = n.acuan ? paguTakTerlihat(n.acuan, pk) : new Map();
+        n.hasil.luar = [];
+        if (n.acuan && jenisPeran(ctx.role) === 'PPK') {
+            const milik = new Set(n.acuan.komponen.map(k => String(k.kode || '').trim()));
+            const di = (x) => milik.has(x.key.split('.').slice(0, 5).join('.'));
+            n.hasil.luar = n.hasil.usulan.filter(u => !di(u));
+            n.hasil.usulan = n.hasil.usulan.filter(di);
+            n.hasil.cek = n.hasil.cek.filter(di);
+            n.hasil.total = n.hasil.usulan.reduce((t, u) => t + u.pagu, 0);
+            n.hasil.totalCek = n.hasil.cek.reduce((t, c) => t + c.pagu, 0);
+        }
         if (sync.nwBuka && !n.hasil.usulan.some(u => u.id === sync.nwBuka)) { sync.nwBuka = ''; sync.nwYakin = false; }
     }
 
@@ -6986,14 +7476,14 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         if (nwTahunSalah() || state.rupLoading) { sync.nwErr = ''; renderSync(); return; }
         if (sync.nwLoading) return;
         if (!force && nwSegar()) { if (sync.nw.rup !== state.rup || sync.nw.belum !== state.belum) nwHitung(); renderSync(); return; }
-        if (sync.nw && sync.nw.rka !== state.rka) { sync.nwIsi.clear(); sync.nwCara.clear(); sync.nwBuka = ''; }
+        if (sync.nw && sync.nw.rka !== state.rka) { sync.nwIsi.clear(); sync.nwCara.clear(); sync.nwBuka = ''; sync.nwBerkas = null; sync.nwInduk = null; sync.nwIndukJadi = ''; }
         const lain = state.lain, rka = state.rka, tahun = ctx.tahun;
         sync.nwLoading = true; sync.nwErr = ''; sync.nwMsg = ''; sync.nwBad = false; sync.nwYakin = false;
         sync.nwProgress = lain.length ? `Membaca ${lain.length} paket Draft supaya tidak diusulkan lagi…` : 'Menyusun usulan…';
         renderSync();
         try {
-            const [draf, tutup] = await Promise.all([muatDraf(), aksesBuat(tahun)]);
-            const nw = { tahun, rka, lain, draf, tutup, acuan: null, hasil: null };
+            const [draf, { tutup, titip }] = await Promise.all([muatDraf(), aksesBuat(tahun)]);
+            const nw = { tahun, rka, lain, draf, tutup, titip, acuan: null, hasil: null };
             if (!tutup) nw.acuan = await muatAcuan(tahun);
             if (rka === state.rka && tahun === ctx.tahun && lain === state.lain) { sync.nw = nw; nwHitung(); }
         } catch (e) { sync.nwErr = e.message; }
@@ -7005,7 +7495,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
 
     // Daftar paket di SiRUP dibaca ulang dari awal; setelah itu kunci paket yang hasilnya tidak pasti dibuka.
     function nwBacaUlang() {
-        sync.nw = null; acuanCache = null; sync.nwKunci.clear(); sync.nwBuka = ''; sync.nwYakin = false; sync.nwMsg = '';
+        sync.nw = null; acuanCache = null; sync.nwKunci.clear(); sync.nwInduk = null; sync.nwIndukJadi = ''; sync.nwBuka = ''; sync.nwYakin = false; sync.nwMsg = '';
         renderSync();
         loadRupFor(ctx.tahun);
     }
@@ -7069,7 +7559,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             '<div class="nw-cs lebar">' + c('produkDalamNegeri', 'Produk dalam negeri', f.produkDalamNegeri) + c('usahaKecilKoperasi', 'Usaha kecil/koperasi', f.usahaKecilKoperasi) +
             c('isPraDipa', 'Pra-DIPA', f.isPraDipa) + '</div>' +
             (f.usahaKecilKoperasi ? '' : t('alasanUsahaKecil', 'Alasan bukan usaha kecil/koperasi', f.alasanUsahaKecil, { lebar: true, maks: MAKS_TEKS })) + '</div>' +
-            `<p class="sy-note">Lokasi dicontoh dari paket ${esc(f._contoh)}. Jadwal yang Anda isi dipakai juga sebagai isian awal paket berikutnya. ` +
+            `<p class="sy-note">${f._berkas ? 'Isian ini dari berkas KPA; pagu dan MAK-nya dari file RKA.' : `Lokasi dicontoh dari paket ${esc(f._contoh)}.`} Jadwal yang Anda isi dipakai juga sebagai isian awal paket berikutnya. ` +
             'Aspek pengadaan berkelanjutan tidak dicentang; ubah di SiRUP bila perlu.</p>';
     }
 
@@ -7088,7 +7578,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
             '</tbody></table>' +
             (k.sisa != null && k.sisa < u.pagu
                 ? `<p class="sy-warn">Sisa pagu komponen ini di PKKR SiRUP ${rpTxt(k.sisa)}, lebih kecil dari pagu paket. SiRUP bisa menolaknya; sesuaikan dulu lewat tab PKKR.</p>` : '') +
-            `<p class="sy-warn">Simpan paket ini ke SiRUP sebagai Draft atas nama akun yang sedang login${ctx.role ? ' (' + esc(ctx.role) + ')' : ''}? Draft belum diumumkan dan masih bisa diubah atau dihapus di SiRUP.</p>`;
+            `<p class="sy-warn">Simpan paket ini ke SiRUP sebagai Draft atas nama akun yang sedang login${ctx.role ? ' (' + esc(namaPeran(ctx.role)) + ')' : ''}? Draft belum diumumkan dan masih bisa diubah atau dihapus di SiRUP.</p>`;
     }
 
     function nwKakiForm(u) {
@@ -7098,6 +7588,10 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
                 `<button type="button" class="srx-btn" data-sync="nw-back"${sync.nwBusy ? ' disabled' : ''}>Kembali</button>`;
         }
         const kurang = kurangnya(f), h = halangan(u, f);
+        if (sync.nw.titip) {
+            return `<button type="button" class="srx-btn primary" data-sync="nw-open" data-id="${esc(u.id)}">Selesai</button>` +
+                `<span class="nw-kurang${h ? ' bad' : ''}">${esc(h || (kurang.length ? 'Belum lengkap: ' + kurang.join(', ') : 'Lengkap'))}</span>`;
+        }
         return `<button type="button" class="srx-btn primary" data-sync="nw-apply"${kurang.length || h ? ' disabled' : ''}>Terapkan</button>` +
             `<span class="nw-kurang${h ? ' bad' : ''}">${esc(h || (kurang.length ? 'Belum lengkap: ' + kurang.join(', ') : 'Lengkap'))}</span>`;
     }
@@ -7108,10 +7602,12 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         if (u.cara === 'item' ? n.hasil.usulan.filter(x => x.key === u.key && x.akun === u.akun).length > 1 : u.bisaPecah) {
             ket.push(`<button type="button" class="srx-link" data-sync="nw-cara" data-key="${esc(u.key)}" data-cara="${u.cara === 'item' ? 'akun' : 'item'}">${u.cara === 'item' ? 'gabung satu akun' : 'jadikan per item'}</button>`);
         }
+        if (f && n.titip && !kurangnya(f).length) ket.push('siap');
+        if (f && f._berkas) ket.push('diisi dari berkas KPA');
         const tahan = u.tunda.length ? `Kerjakan dulu revisi paket ${u.tunda.slice(0, 3).join(', ')} di akun ini; sebelum itu akunnya lewat pagu.` : kunci ? 'Hasil penyimpanan terakhir tidak pasti. Tekan "Baca ulang" sebelum mencoba lagi.' : '';
         let h = `<tr class="nw-r${buka ? ' is-on' : ''}" data-nwkey="${esc(u.key)}"><td class="nm" title="${esc(u.uraian)}"><b>${esc(f ? f.namaPaket : u.nama)}</b>${ket.length ? `<div class="nw-ket">${ket.join(' · ')}</div>` : ''}` +
             `${tahan ? `<div class="nw-tahan">${esc(tahan)}</div>` : ''}</td><td class="code" title="${esc(u.key)}">${esc(shortMak(u.key))}${u.dana ? `<div class="nw-ket">${esc(u.dana)}</div>` : ''}</td><td>${rpTxt(u.pagu)}</td>` +
-            (n.tutup ? '' : `<td><button type="button" class="srx-act${buka ? '' : ' is-rec'}" data-sync="nw-open" data-id="${esc(u.id)}" aria-expanded="${buka}"${tahan || sync.nwBusy ? ' disabled' : ''}>${buka ? 'Tutup' : 'Isi &amp; simpan'}</button></td>`) + '</tr>';
+            (n.tutup ? '' : `<td><button type="button" class="srx-act${buka ? '' : ' is-rec'}" data-sync="nw-open" data-id="${esc(u.id)}" aria-expanded="${buka}"${tahan || sync.nwBusy ? ' disabled' : ''}>${buka ? 'Tutup' : n.titip ? 'Isi' : 'Isi &amp; simpan'}</button></td>`) + '</tr>';
         if (buka && !n.tutup) {
             h += `<tr class="nw-isi"><td colspan="4"><div data-nw-form="1">` + (!f ? (sync.nwMsg ? '' : '<p class="sy-status">Menyiapkan isian…</p>')
                 : (sync.nwYakin ? nwYakinHtml(u, f, n.acuan) : nwFormHtml(u, f, n.acuan))) +
@@ -7130,28 +7626,49 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         const n = sync.nw;
         if (!n || !n.hasil) return '';
         const H = n.hasil;
-        const hitung = [`${state.rup.length} terumumkan`, state.belum.length ? `${state.belum.length} Final Draft` : '', n.draf.length ? `${n.draf.length} Draft atau sedang direvisi` : ''].filter(Boolean).join(', ');
+        if (state.lainGagal) return `<p class="sy-block">Daftar publik paket satker, termasuk milik PPK lain, gagal dibaca (${esc(state.lainGagal)}). Usulan ditahan supaya paket yang sudah ada tidak diusulkan lagi.</p>` +
+            '<div class="sy-foot"><button type="button" class="srx-btn" data-sync="nw-reload">Baca ulang</button></div>';
+        if (n.acuan && !n.acuan.komponen.length) return `<p class="sy-block">Belum ada komponen PKKR TA ${n.tahun} ${n.titip ? 'untuk satker ini' : 'yang didelegasikan ke akun ini'}, jadi SiRUP belum bisa menerima paket baru. ` +
+            `${n.titip ? 'Lengkapi dulu PKKR-nya lewat tab PKKR, lalu delegasikan komponennya ke PPK di SiRUP.' : 'KPA perlu melengkapi PKKR tahun itu dan mendelegasikan komponennya ke PPK ini dulu.'}</p>` +
+            '<div class="sy-foot"><button type="button" class="srx-btn" data-sync="nw-reload">Baca ulang</button></div>';
+        if (n.titip && sync.nwInduk) return indukHtml();
+        const lain = state.idLain.size;
+        const hitung = [`${state.rup.length} terumumkan${lain ? ` (${lain} ${ketLain().hitung})` : ''}`, state.belum.length ? `${state.belum.length} Final Draft` : '', n.draf.length ? `${n.draf.length} Draft atau sedang direvisi` : ''].filter(Boolean).join(', ');
         let h = sync.nwJadi.length ? `<p class="sy-ok">${sync.nwJadi.length} paket baru tersimpan sebagai Draft: ${sync.nwJadi.map(x => `${esc(x.nama)} (${esc(x.id)})`).join('; ')}.</p>` : '';
+        if (sync.nwIndukJadi) h += `<p class="sy-ok" role="status">${esc(sync.nwIndukJadi)}</p>`;
         h += `<p>Belanja pengadaan di file RKA TA ${n.tahun} yang belum punya paket di SiRUP. Paket yang sudah ada dihitung semua: ${hitung}.</p>`;
         if (n.tutup) h += `<p class="sy-block">${esc(n.tutup)}</p>`;
+        if (n.titip) h += '<p class="sy-block">Akun ini KPA, dan SiRUP tidak membuka "Buat Paket" untuk KPA. Isi dulu usulannya, lalu pilih: simpan sendiri lewat revisi satu ke banyak dari satu paket terumumkan, atau unduh berkasnya untuk disimpan PPK sebagai paket baru.</p>';
+        if (sync.nwBerkas) h += `<p class="${sync.nwBerkas.bad ? 'sy-warn' : 'sy-ok'}" role="status">${esc(sync.nwBerkas.msg)}</p>`;
         if (H.gagal.length) h += `<p class="sy-warn">Rincian paket ${esc(H.gagal.slice(0, 5).join(', '))} gagal dibaca, jadi usulan di bawah bisa ganda dengan paket itu.</p>`;
+        const gelap = Array.from(new Set(H.usulan.map(u => u.key.split('.').slice(0, 5).join('.')))).filter(k => H.takTerlihat.has(k));
+        if (gelap.length) h += `<p class="sy-warn">SiRUP mencatat paket yang tidak terlihat akun ini, mungkin Draft PPK lain: ${gelap.map(k => `${rpTxt(H.takTerlihat.get(k))} yang tidak terlihat di komponen ${esc(k)}`).join('; ')}. Tanyakan dulu ke PPK lain sebelum menyimpan usulan di komponen itu, supaya paketnya tidak ganda.</p>`;
         if (!H.usulan.length) h += '<p class="sy-ok">Tidak ada akun pengadaan yang jelas belum punya paket.</p>';
         else {
             h += `<p><b>${H.usulan.length} usulan paket baru, ${rpTxt(H.total)}</b></p><div class="sy-scroll nw-scroll"><table class="sy-table nw-table"><thead><tr><th scope="col">Nama paket</th><th scope="col">MAK</th><th scope="col">Pagu</th>` +
                 (n.tutup ? '' : '<th scope="col"></th>') + `</tr></thead><tbody>${H.usulan.map(u => nwBarisHtml(u, n)).join('')}</tbody></table></div>`;
+        }
+        if (H.luar.length) {
+            h += `<details class="sy-info nw-luar"><summary>${H.luar.length} usulan lain, ${rpTxt(H.luar.reduce((t, u) => t + u.pagu, 0))}, ada di komponen yang belum didelegasikan ke akun ini</summary><ul>` +
+                H.luar.map(u => `<li><span class="code" title="${esc(u.key)}">${esc(shortMak(u.key))}</span> ${esc(clip(u.nama, 80))}, ${rpTxt(u.pagu)}</li>`).join('') + '</ul></details>';
         }
         if (H.cek.length) {
             h += `<details class="sy-info nw-cek"${sync.nwCek ? ' open' : ''}><summary>${H.cek.length} akun perlu dicek dulu, ${rpTxt(H.totalCek)} (tidak diusulkan)</summary><ul>` +
                 H.cek.map(c => `<li><span class="code" title="${esc(c.key)}">${esc(shortMak(c.key))}</span> ${esc(bersihNama(c.akun.uraian))}, ${rpTxt(c.pagu)}: ${esc(c.sebab)}` +
                     (c.items.length ? `<div class="nw-ket">${c.items.slice(0, 4).map(r => esc(clip(bersihNama(r.uraian), 60)) + ' ' + rpTxt(r.pagu)).join(' · ')}${c.items.length > 4 ? ` · dan ${c.items.length - 4} item lain` : ''}</div>` : '') + '</li>').join('') + '</ul></details>';
         }
-        return h + `<div class="sy-foot"><button type="button" class="srx-btn" data-sync="nw-xlsx"${H.usulan.length || H.cek.length ? '' : ' disabled'}>Unduh daftar (.xlsx)</button>` +
+        const siap = n.titip ? nwSiapTitip().length : 0;
+        return h + '<div class="sy-foot">' + (n.titip ? `<button type="button" class="srx-btn primary" data-sync="nw-induk"${siap ? '' : ' disabled'}>Simpan ${siap || ''} usulan lewat revisi satu ke banyak…</button>` +
+                `<button type="button" class="srx-btn" data-sync="nw-berkas"${siap ? '' : ' disabled'}>Unduh ${siap || ''} usulan untuk PPK</button>` : '') +
+            (!n.tutup && !n.titip ? `<button type="button" class="srx-btn" data-sync="nw-buka-berkas"${sync.nwBusy ? ' disabled' : ''}>Buka berkas dari KPA…</button>` : '') +
+            `<button type="button" class="srx-btn" data-sync="nw-xlsx"${H.usulan.length || H.cek.length ? '' : ' disabled'}>Unduh daftar (.xlsx)</button>` +
             `<button type="button" class="srx-btn" data-sync="nw-reload"${sync.nwBusy ? ' disabled' : ''}>Baca ulang</button></div>`;
     }
 
     // Isian formulir → objek isian. Kolom yang menampilkan/menyembunyikan kolom lain digambar ulang.
     function onSyncInput(e) {
         const el = e.target, k = el.dataset ? el.dataset.nw : '';
+        if (el.dataset && el.dataset.induk) { onIndukInput(el); return; }
         const f = k && sync.nwIsi.get(sync.nwBuka);
         if (!f || sync.nwBusy) return;
         const v = el.type === 'checkbox' ? el.checked : el.value;
@@ -7177,12 +7694,15 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
     async function onNwClick(what, b, e) {
         if (what === 'nw-reload') { if (sync.nwErr) loadNw(true); else nwBacaUlang(); return; }
         if (what === 'nw-xlsx') { exportBaru(b); return; }
+        if (what === 'nw-berkas') { unduhTitipan(); return; }
+        if (what === 'nw-buka-berkas') { pilihTitipan(); return; }
+        if (/^nw-induk/.test(what)) { onIndukClick(what, e); return; }
         if (what === 'nw-open') { nwBukaIsian(b.dataset.id); return; }
         if (what === 'nw-cara') { sync.nwCara.set(b.dataset.key, b.dataset.cara); nwHitung(); renderSync(); return; }
         if (what === 'nw-back') { sync.nwYakin = false; sync.nwMsg = ''; renderSync(); return; }
         const u = sync.nw && sync.nw.hasil.usulan.find(x => x.id === sync.nwBuka);
         const f = u && sync.nwIsi.get(u.id);
-        if (!f) return;
+        if (!f || sync.nw.titip) return;
         if (what === 'nw-apply') { if (!kurangnya(f).length && !halangan(u, f)) { sync.nwYakin = true; sync.nwMsg = ''; renderSync(); } return; }
         if (what !== 'nw-save' || sync.nwBusy || sync.nwKunci.has(u.id)) return;
         if (!nwSegar() || sync.nw.rup !== state.rup || sync.nw.belum !== state.belum) { sync.nwMsg = 'Daftar paket sudah berubah. Tekan "Baca ulang".'; sync.nwBad = true; renderSync(); return; }
@@ -7251,6 +7771,199 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
                 u.tunda.length ? `Setelah revisi paket ${u.tunda.join(', ')}` : u.sisaAkun ? 'Sisa akun yang belum berpaket' : '']; }), 5);
         buat('Perlu dicek', 'Belum bisa diusulkan', [['No', 5], ['Akun', 40], ['MAK', 32], ['Pagu', 18], ['Item', 60], ['Yang perlu dicek', 60]],
             H.cek.map((c, i) => [i + 1, bersihNama(c.akun.uraian), c.key, Math.round(c.pagu), c.items.map(r => `${bersihNama(r.uraian)} (${rpTxt(r.pagu)})`).join('\n'), c.sebab]), 4);
+    }
+
+    // ─── Berkas usulan KPA → PPK ─────────────────────────────────────────────
+    // SiRUP tidak membuka "Buat Paket" untuk KPA. Isiannya bisa disimpan sebagai berkas .json, dibuka PPK
+    // di tool ini, diperiksa, lalu disimpan dengan akun PPK. Berkas hanya membawa isian
+    // formulir: pagu dan MAK selalu dari file RKA, dan pilihan yang tidak ada di SiRUP dibuang.
+    const TITIP_JENIS = 'SYNC RKA - usulan paket baru';
+    const TITIP_TEKS = ['namaPaket', 'volumePekerjaan', 'uraianPekerjaan', 'spesifikasiPekerjaan', 'alasanUsahaKecil', 'alasanMenggunakanAturanPbjp'];
+    const TITIP_TANDA = ['produkDalamNegeri', 'usahaKecilKoperasi', 'isPraDipa', 'pengadaanDikecualikan'];
+
+    function nwSiapTitip() {
+        const n = sync.nw;
+        return n && n.hasil ? n.hasil.usulan.filter(u => { const f = sync.nwIsi.get(u.id); return f && !kurangnya(f).length && !halangan(u, f); }) : [];
+    }
+
+    function unduhTitipan() {
+        const paket = nwSiapTitip().map(u => {
+            const f = sync.nwIsi.get(u.id), isian = {};
+            TITIP_TEKS.concat(TITIP_TANDA).forEach(k => { isian[k] = f[k]; });
+            JADWAL.forEach(([k]) => { isian[k] = { ...f[k] }; });
+            Object.assign(isian, { jenis: f.jenisPengadaan[0].jenisPengadaan, metode: f.rencanaMetodePemilihan, asalDana: f.sumberDana[0].asalDana,
+                                   komponen: f.sumberDana[0].komponen, lokasi: f.lokasiPekerjaan[0] });
+            return { key: u.key, dana: u.dana, pagu: u.pagu, cara: u.cara, nama: u.nama, isian };
+        });
+        if (!paket.length) return;
+        const isi = { jenis: TITIP_JENIS, versi: 1, satker: ctx.satkerKode, tahun: ctx.tahun, rka: state.file ? state.file.name : '', dibuat: new Date().toISOString(), paket };
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(isi, null, 1)], { type: 'application/json' }));
+        a.download = `Usulan_Paket_${ctx.satkerKode}_TA${ctx.tahun}_${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+        toast(`${paket.length} usulan diunduh. Serahkan berkasnya ke PPK bersama file RKA yang sama.`);
+    }
+
+    function pilihTitipan() {
+        const i = document.createElement('input');
+        i.type = 'file'; i.accept = '.json';
+        i.addEventListener('change', async () => {
+            const f = i.files && i.files[0];
+            if (!f) return;
+            try {
+                const { pasang, lewat, luar } = pasangTitipan(f.size > 2097152 ? '' : await f.text());
+                sync.nwBerkas = { bad: !!lewat || !pasang, msg: `${pasang} usulan dari berkas KPA terpasang.${pasang ? ' Periksa isiannya satu per satu, lalu simpan.' : ''}` +
+                    (luar ? ` ${luar} usulan berada di komponen yang belum didelegasikan ke akun ini; serahkan ke PPK komponen itu.` : '') +
+                    (lewat ? ` ${lewat} usulan tidak dipasang karena tidak cocok dengan usulan dari file RKA ini (MAK, sumber dana, atau pagunya berbeda, atau paketnya sudah ada).` : '') };
+            } catch (e) { sync.nwBerkas = { bad: true, msg: e.message }; }
+            renderSync();
+        });
+        i.click();
+    }
+
+    function pasangTitipan(teks) {
+        let d = null;
+        try { d = JSON.parse(teks); } catch (e) { /* ditolak di bawah */ }
+        if (!d || d.jenis !== TITIP_JENIS || d.versi !== 1 || !Array.isArray(d.paket)) throw new Error('Berkas ini tidak dikenali sebagai usulan paket dari SYNC RKA.');
+        if (String(d.satker) !== ctx.satkerKode) throw new Error(`Berkas ini untuk satker ${String(d.satker).slice(0, 12)}, sedangkan yang login satker ${ctx.satkerKode}.`);
+        if (Number(d.tahun) !== Number(ctx.tahun)) throw new Error(`Berkas ini untuk TA ${Number(d.tahun) || '?'}, sedangkan yang dibuka TA ${ctx.tahun}.`);
+        const n = sync.nw, paket = d.paket.slice(0, 500).filter(p => p && p.isian && typeof p.isian === 'object');
+        paket.forEach(p => { if (p.cara === 'item' || p.cara === 'akun') sync.nwCara.set(String(p.key), p.cara); });
+        nwHitung();
+        const dipakai = new Set();
+        let luar = 0;
+        const sama = (p) => (u) => !dipakai.has(u.id) && u.key === p.key && u.dana === p.dana && u.pagu === p.pagu;
+        for (const p of paket) {
+            const calon = n.hasil.usulan.filter(sama(p));
+            const u = calon.find(x => x.nama === p.nama) || (calon.length === 1 ? calon[0] : null);
+            if (!u) { if (n.hasil.luar.some(sama(p))) luar++; continue; }
+            dipakai.add(u.id);
+            sync.nwIsi.set(u.id, isianTitipan(u, p.isian, n.acuan));
+        }
+        return { pasang: dipakai.size, luar, lewat: d.paket.length - dipakai.size - luar };
+    }
+
+    function isianTitipan(u, x, acuan) {
+        const f = isianBaru(u, acuan, { id: 'berkas KPA', lokasi: [], anggaran: [] }, JADWAL_KOSONG());
+        const ada = (list, v) => (list.some(q => q.id === String(v)) ? String(v) : '');
+        TITIP_TEKS.forEach(k => { if (typeof x[k] === 'string') f[k] = x[k].slice(0, 4000); });
+        TITIP_TANDA.forEach(k => { if (typeof x[k] === 'boolean') f[k] = x[k]; });
+        JADWAL.forEach(([k]) => ['awal', 'akhir'].forEach(b => { const v = x[k] && x[k][b]; f[k][b] = typeof v === 'string' && YM.test(v) ? v : ''; }));
+        f.jenisPengadaan[0].jenisPengadaan = ada(acuan.jenis, x.jenis);
+        f.rencanaMetodePemilihan = f.pengadaanDikecualikan ? '' : ada(acuan.metode, x.metode);
+        f.sumberDana[0].asalDana = ada(acuan.dana, x.asalDana);
+        f.sumberDana[0].komponen = ada(komponenBaru(acuan, u.key).opsi || [], x.komponen) || f.sumberDana[0].komponen;
+        const w = (q) => (q && /^\d{1,9}$/.test(String(q.id)) ? { id: String(q.id), name: String(q.name || '').slice(0, 100) } : null);
+        const prov = w(x.lokasi && x.lokasi.provinsi), kab = w(x.lokasi && x.lokasi.kabupaten);
+        f.lokasiPekerjaan = prov && kab ? [{ provinsi: prov, kabupaten: kab, detailLokasi: String(x.lokasi.detailLokasi || '').slice(0, MAKS_TEKS) }] : [];
+        f._berkas = true;
+        return f;
+    }
+
+    // ─── KPA: simpan usulan lewat revisi satu ke banyak ──────────────────────
+    // Satu layar sebelum → sesudah: pilih paket induk, usulan yang ikut, alasan, lalu simpan.
+    const INDUK_ALASAN = () => `Menambah paket dari RKA-K/L/DIPA TA ${ctx.tahun} yang belum tercantum di RUP.`;
+    const indukPaket = () => { const s = sync.nwInduk; return s && s.id ? state.rup.find(p => p.id === s.id) || null : null; };
+    const indukIkut = () => nwSiapTitip().filter(u => !sync.nwInduk.lepas.has(u.id));
+
+    function indukKurang() {
+        const s = sync.nwInduk;
+        if (!indukPaket()) return 'Pilih paket induk.';
+        if (s.cek) return 'Memeriksa paket induk di SiRUP…';
+        if (s.err) return s.err;
+        if (!indukIkut().length) return 'Centang paling sedikit satu usulan.';
+        if (!s.alasan.trim()) return 'Alasan revisi wajib diisi.';
+        if (!s.yakin) return 'Pastikan dulu paket induk belum dipakai.';
+        return '';
+    }
+
+    // Komponen yang sisa pagunya di PKKR lebih kecil dari jumlah usulan yang ikut.
+    function indukLewatPagu(ikut) {
+        const butuh = new Map();
+        ikut.forEach(u => { const id = sync.nwIsi.get(u.id).sumberDana[0].komponen; butuh.set(id, (butuh.get(id) || 0) + u.pagu); });
+        return sync.nw.acuan.komponen.filter(k => butuh.has(String(k.id)) && k.sisaPagu != null && Number(k.sisaPagu) < butuh.get(String(k.id)))
+            .map(k => `${String(k.kode).trim()} (sisa ${rpTxt(k.sisaPagu)}, perlu ${rpTxt(butuh.get(String(k.id)))})`);
+    }
+
+    function indukHtml() {
+        const s = sync.nwInduk, semua = nwSiapTitip(), ikut = indukIkut(), p = indukPaket(), mati = sync.nwBusy ? ' disabled' : '';
+        const { sama, lain } = calonInduk(semua), a = sync.nw.acuan, nama = (list, id) => (list.find(x => x.id === id) || {}).name || '-';
+        const opsi = (list) => list.map(q => { const r = state.analysis && state.analysis.pkg.get(q.id);
+            return `<option value="${esc(q.id)}"${q.id === s.id ? ' selected' : ''}>${esc(`${q.id} · ${clip(q.nama, 70)} · ${rpTxt(q.total)}${r && ['BATAL', 'PECAH', 'REVISI', 'CEK'].includes(r.rec) ? ' · usulan tool: ' + REC[r.rec].label.toLowerCase() : ''}`)}</option>`; }).join('');
+        const grup = (label, list) => (list.length ? `<optgroup label="${label}">${opsi(list)}</optgroup>` : '');
+        const total = ikut.reduce((t, u) => t + u.pagu, 0);
+        const baris = semua.map(u => { const f = sync.nwIsi.get(u.id), on = !s.lepas.has(u.id);
+            return `<tr><td><label class="nw-c"><input type="checkbox" data-induk="usulan" data-id="${esc(u.id)}"${on ? ' checked' : ''}${mati}> <span>${esc(f.namaPaket)}</span></label></td><td class="code" title="${esc(u.key)}">${esc(shortMak(u.key))}</td><td>${on ? 'paket baru' : 'tidak ikut'}<div class="nw-ket">${esc(`${nama(a.jenis, f.jenisPengadaan[0].jenisPengadaan)} · ${f.pengadaanDikecualikan ? 'Dikecualikan' : nama(a.metode, f.rencanaMetodePemilihan)} · pemilihan ${namaBulan(f.jadwalPemilihan.awal)}`)}</div></td><td class="rp">${rpTxt(u.pagu)}</td></tr>`; }).join('');
+        const kurang = indukKurang(), lewat = indukLewatPagu(ikut);
+        return '<h4 class="nw-judul">Simpan lewat revisi satu ke banyak</h4>' +
+            '<p>Satu paket terumumkan direvisi menjadi beberapa paket. Paket pertama sama persis dengan paket induk; usulan di bawah menjadi paket kedua dan seterusnya.</p>' +
+            `<div class="nw-grid nw-induk"><label class="nw-f lebar"><span>Paket induk (utamakan yang komponennya sama)</span><select data-induk="id"${mati}><option value="">pilih…</option>` +
+                grup('Komponen yang sama dengan usulan', sama) + grup('Paket lain', lain) + '</select></label></div>' +
+            `<p class="nw-ket" data-induk-status="1" role="status">${esc(!p ? '' : s.cek ? 'Memeriksa paket induk di SiRUP…' : s.err || 'Paket ini bisa dipakai menurut SiRUP.')}</p>` +
+            '<div class="sy-scroll"><table class="sy-table nw-pecah"><thead><tr><th scope="col">Paket</th><th scope="col">MAK</th><th scope="col">Keterangan</th><th scope="col">Pagu</th></tr></thead><tbody>' +
+                (p ? `<tr><td>${esc(p.id)} · ${esc(p.nama)}</td><td class="code">${esc(Array.from(new Set(p.lines.map(l => shortMak(l.key)))).slice(0, 2).join(', '))}</td><td>isi tetap, kode RUP baru</td><td class="rp">${rpTxt(p.total)}</td></tr>` : '') + baris + '</tbody></table></div>' +
+            (p ? `<p>Sebelum: 1 paket, ${rpTxt(p.total)}. Sesudah: <b>${ikut.length + 1} paket, ${rpTxt(p.total + total)}</b>.</p>` : '') +
+            (lewat.length ? `<p class="sy-warn">Sisa pagu komponen di PKKR SiRUP lebih kecil dari usulan: ${esc(lewat.join('; '))}. SiRUP bisa menolaknya; sesuaikan dulu lewat tab PKKR.</p>` : '') +
+            `<div class="nw-grid nw-induk"><label class="nw-f lebar"><span>Alasan revisi (wajib, tercatat di SiRUP)</span><textarea data-induk="alasan" rows="2" maxlength="500"${mati}>${esc(s.alasan)}</textarea></label>` +
+            `<label class="nw-c lebar"><input type="checkbox" data-induk="yakin"${s.yakin ? ' checked' : ''}${mati}> <span>Paket induk belum dipakai di SPSE, e-Katalog, atau kontrak. SiRUP tidak selalu memeriksanya, dan kode RUP-nya berganti setelah direvisi.</span></label></div>` +
+            (p ? `<p class="sy-warn">Langsung tersimpan di SiRUP atas nama akun yang sedang login (${esc(namaPeran(ctx.role))}). Paket ${esc(p.id)} tidak terumumkan lagi, dan semua paket hasilnya berstatus Final Draft. Umumkan semuanya di SiRUP; sebelum itu pagu terumumkan berkurang ${rpTxt(p.total)}.</p>` : '') +
+            (sync.nwMsg ? `<p class="sy-msg${sync.nwBad ? ' bad' : ''}" role="status">${esc(sync.nwMsg)}</p>` : '') +
+            `<div class="sy-foot"><button type="button" class="srx-btn primary" data-sync="nw-induk-save"${kurang || sync.nwBusy ? ' disabled' : ''}>${sync.nwBusy ? 'Menyimpan…' : 'Simpan ke SiRUP'}</button>` +
+            `<button type="button" class="srx-btn" data-sync="nw-induk-back"${mati}>Kembali</button><span class="nw-kurang" data-induk-kurang="1">${esc(sync.nwBusy || s.err ? '' : kurang)}</span></div>`;
+    }
+
+    async function cekInduk() {
+        const s = sync.nwInduk, p = indukPaket(), no = ++s.no;
+        s.err = ''; s.cek = !!p; s.yakin = false; sync.nwMsg = '';
+        renderSync();
+        if (!p) return;
+        let err = '';
+        try { await periksaInduk(p); } catch (e) { err = e.message; }
+        if (sync.nwInduk !== s || s.no !== no) return;                   // pilihannya sudah berganti
+        s.cek = false; s.err = err;
+        renderSync();
+    }
+
+    function onIndukInput(el) {
+        const s = sync.nwInduk, k = el.dataset.induk;
+        if (!s || sync.nwBusy) return;
+        if (k === 'id') { if (el.value !== s.id) { s.id = el.value; cekInduk(); } return; }
+        if (k === 'usulan') { if (el.checked) s.lepas.delete(el.dataset.id); else s.lepas.add(el.dataset.id); renderSync(); const n = $(`#srx-sync [data-induk="usulan"][data-id="${CSS_ID(el.dataset.id)}"]`); if (n) n.focus({ preventScroll: true }); return; }
+        if (k === 'yakin') s.yakin = el.checked; else s.alasan = el.value;
+        const kurang = indukKurang(), b = $('#srx-sync [data-sync="nw-induk-save"]'), t = $('#srx-sync [data-induk-kurang]');
+        if (b) b.disabled = !!kurang;
+        if (t) t.textContent = s.err ? '' : kurang;
+    }
+
+    async function onIndukClick(what, e) {
+        const n = sync.nw;
+        if (!n || !n.titip || sync.nwBusy) return;
+        if (what === 'nw-induk') { if (nwSiapTitip().length) { sync.nwInduk = { id: '', no: 0, cek: false, err: '', lepas: new Set(), alasan: INDUK_ALASAN(), yakin: false }; sync.nwBuka = ''; sync.nwMsg = ''; sync.nwIndukJadi = ''; renderSync(); } return; }
+        const s = sync.nwInduk;
+        if (what === 'nw-induk-back') { sync.nwInduk = null; sync.nwMsg = ''; renderSync(); return; }
+        const p = indukPaket();
+        if (what !== 'nw-induk-save' || !s || !p || indukKurang()) return;
+        if (!nwSegar() || n.rup !== state.rup || n.belum !== state.belum) { sync.nwMsg = 'Daftar paket sudah berubah. Tekan "Kembali", lalu "Baca ulang".'; sync.nwBad = true; renderSync(); return; }
+        const daftar = indukIkut().map(u => ({ u, f: sync.nwIsi.get(u.id) }));
+        sync.nwBusy = true; sync.nwMsg = 'Memeriksa daftar paket terbaru, lalu menyimpan…'; sync.nwBad = false;
+        renderSync();
+        let segar = true;
+        try {
+            const r = await pecahInduk(p, daftar, s.alasan, e);
+            daftar.forEach(x => sync.nwIsi.delete(x.u.id));
+            sync.nwInduk = null; sync.nwMsg = ''; sync.nwIndukJadi = r.msg;
+            toast(r.msg);
+            segar = await segarkanPaket(p, r).catch(() => false);
+        } catch (err) {
+            if (!err.pasti) { daftar.forEach(x => sync.nwKunci.add(x.u.id)); sync.nwKunci.add('induk:' + p.id); s.id = ''; s.yakin = false; }
+            sync.nwMsg = err.message; sync.nwBad = true;
+            toast(err.message, true);
+        }
+        sync.nwBusy = false;
+        if (!segar) { loadRupFor(ctx.tahun); return; }
+        if (sync.nw === n && nwSegar()) nwHitung();
+        renderSync();
     }
 
     // ═════════════════════════════════════════════════════════════════ INIT ══

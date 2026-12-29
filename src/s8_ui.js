@@ -90,6 +90,12 @@
         return openSirup(`${listPath(p)}?search=${encodeURIComponent(p.id)}&page=1`, p.tahun);
     }
 
+    // Paket satker yang tidak ada di daftar kelola akun ini: bagi PPK berarti milik PPK lain;
+    // bagi KPA, SiRUP tidak menampilkannya dan sebabnya tidak diketahui.
+    const ketLain = () => (jenisPeran(ctx.role) === 'PPK'
+        ? { tag: 'PPK lain', sendiri: 'milik akun ini', hitung: 'milik PPK lain', tip: 'Paket ini hanya bisa direvisi atau dibatalkan oleh PPK pemiliknya' }
+        : { tag: 'Hanya di daftar publik', sendiri: 'ada di daftar akun ini', hitung: 'hanya ada di daftar publik satker', tip: 'Paket satker ini sudah terumumkan, tetapi SiRUP tidak menampilkannya di daftar kelola akun ini' });
+
     async function ensurePilihan(p) {
         if (state.pilihan.has(p.id)) return state.pilihan.get(p.id);
         const q = p.jenis === 'PENYEDIA' ? Q.pilihanPenyedia : Q.pilihanSwakelola;
@@ -112,7 +118,7 @@
         while (pilRunning < 3 && pilQueue.length) {
             const id = pilQueue.shift();
             const p = state.rup.find(x => x.id === id);
-            if (!p) continue;
+            if (!p || p.milikLain) continue;
             pilRunning++;
             ensurePilihan(p).catch(() => null).then(() => {
                 pilRunning--;
@@ -178,8 +184,8 @@
   <span class="srx-brand">${esc(APP_TITLE)}<span class="srx-ver">v${APP_VERSION}</span></span>
   <span class="srx-satker" id="srx-satker">Membaca konteks login SiRUP…</span>
   <label class="srx-lbl">TA <select id="srx-year" aria-label="Tahun anggaran" disabled></select></label>
-  <button type="button" class="srx-btn" data-srx-pick="srx-file" title="Excel RKA-K/L per satker atau Laporan FA Detail (16 Segmen) dari SAKTI">Pilih file…</button>
-  <input type="file" id="srx-file" accept=".xlsx" multiple hidden>
+  <button type="button" class="srx-btn" data-srx-pick="srx-file" title="RKA-K/L per satker atau Laporan FA Detail (16 Segmen) dari SAKTI, Excel atau PDF">Pilih file…</button>
+  <input type="file" id="srx-file" accept=".xlsx,.pdf" multiple hidden>
   <button type="button" class="srx-btn" data-srx-pick="srx-dir" title="Folder berisi file semua satker: file satker login dipilih otomatis">Pilih folder…</button>
   <input type="file" id="srx-dir" webkitdirectory hidden>
   <span class="srx-spacer"></span>
@@ -212,7 +218,7 @@
 <div class="srx-pop" id="srx-pop" role="dialog" aria-modal="false" hidden></div>
 <div class="srx-sheet" id="srx-sync" role="dialog" aria-modal="true" aria-label="Paket baru, Struktur Anggaran, dan PKKR" hidden></div>
 <div class="srx-toast" id="srx-toast" role="status" hidden></div>
-<div class="srx-foot">SiRUP hanya berubah lewat tombol "Simpan ke SiRUP", satu paket atau satu bagian per klik, setelah perubahannya Anda periksa.</div>`;
+<div class="srx-foot">SiRUP hanya berubah lewat tombol "Simpan ke SiRUP", satu revisi atau satu bagian per klik, setelah perubahannya Anda periksa.</div>`;
         scrim.appendChild(ws);
         document.body.appendChild(scrim);
         scrimAktif = scrim;
@@ -377,7 +383,7 @@
 
     function renderTop() {
         $('#srx-satker').textContent = (ctx.satkerKode ? ctx.satkerKode + ' · ' : '') + (ctx.satkerName || '(satker tidak terbaca)') +
-                                        (ctx.role ? ' · ' + ctx.role : '');
+                                        (ctx.role ? ' · ' + namaPeran(ctx.role) : '');
         $('#srx-satker').title = $('#srx-satker').textContent;
         const sel = $('#srx-year');
         const years = ctx.tahunAktif.length ? ctx.tahunAktif : [ctx.tahun];
@@ -400,7 +406,7 @@
             if (fileList && fileList.length) setFileStatus('File yang dipilih kosong (0 byte). Bila tersimpan di OneDrive, buka dulu file itu supaya terunduh, lalu pilih lagi.', 'bad');
             return;
         }
-        if (!ctx.satkerKode) { setFileStatus('Kode satker login belum terbaca; tunggu sebentar lalu pilih file lagi.', 'bad'); return; }
+        if (!ctx.satkerKode) { setFileStatus('Kode satker akun ini belum terbaca dari SiRUP. Tunggu sebentar lalu pilih file lagi; bila tetap begini, muat ulang halaman SiRUP.', 'bad'); return; }
         const pick = chooseFile(files);
         if (pick.error) { setFileStatus(pick.error, 'bad'); return; }
         setFileStatus(`Membaca ${pick.file.name} (${fmtBytes(pick.file.size)})…`);
@@ -463,6 +469,8 @@
         state.belum = [];
         state.lain = [];
         state.idAda = new Set();
+        state.idLain = new Set();
+        state.lainGagal = '';
         state.rupError = '';
         state.pilihan.clear();
         state.focus = -1;
@@ -476,8 +484,11 @@
             state.belum = pk.belum || [];
             state.lain = pk.lain || [];
             state.idAda = pk.idAda || new Set();
+            state.idLain = pk.idLain || new Set();
+            state.lainGagal = pk.lainGagal || '';
             state.rupTahun = tahun;
             if (pk.failures.length) state.rupError = `${pk.failures.length} paket gagal dibaca rincian anggarannya (ditandai "Cek manual").`;
+            if (state.lainGagal) state.rupError += `${state.rupError ? ' ' : ''}Daftar publik paket satker gagal dibaca (${state.lainGagal}), jadi belanja yang sudah dipaketkan di luar daftar akun ini tampak belum berpaket.`;
         } catch (e) {
             console.error(e);
             if (token === state.rupToken) state.rupError = e.message;
@@ -495,21 +506,23 @@
     // false = tidak bisa dipastikan, daftar harus dimuat ulang.
     async function segarkanPaket(p, hasil) {
         const token = state.rupToken;
-        let baru = null;
+        let baru = [];
         if (!hasil.hilang) {
-            if (!hasil.id) return false;
-            baru = await bacaPaket(p, hasil.id);
-            if (!baru) return false;
-            state.idAda.add(String(hasil.id));
+            const ids = hasil.ids || (hasil.id ? [hasil.id] : []);
+            if (!ids.length) return false;
+            baru = await Promise.all(ids.map(id => bacaPaket(p, id)));
+            if (baru.some(x => !x)) return false;
+            ids.forEach(id => state.idAda.add(String(id)));
         }
+        const umum = baru.filter(x => !x.belum), belum = baru.filter(x => x.belum);
         if (token !== state.rupToken || state.rupLoading) return true;       // daftar sudah/sedang diganti
         const i = state.rup.findIndex(x => x.id === p.id);
         if (i < 0) return false;
         const next = state.rup.slice();
         next.failures = state.rup.failures || [];
-        next.splice(i, 1, ...(baru && !baru.belum ? [baru] : []));
+        next.splice(i, 1, ...umum);
         state.rup = next;
-        if (baru && baru.belum) state.belum = [baru].concat(state.belum.filter(x => x.id !== baru.id));
+        if (belum.length) state.belum = belum.concat(state.belum.filter(x => !belum.some(y => y.id === x.id)));
         state.pilihan.delete(p.id);
         reanalyze();
         if (pop && !pop.busy && !pop.done) renderPop();                      // tombolnya ikut pindah
@@ -521,7 +534,7 @@
     // tetapi tidak ikut dihitung sebagai paket terumumkan.
     function sanding() {
         const A = analyze(state.rka, state.rup.concat(state.belum));
-        for (const p of state.belum) {
+        for (const p of state.belum.concat(state.rup.filter(x => x.milikLain))) {      // usulan yang bisa dikerjakan akun ini saja
             const r = A.pkg.get(p.id);
             if (r && A.counts && A.counts[r.rec]) A.counts[r.rec]--;
         }
@@ -589,7 +602,7 @@
     stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
     <path d="M14 2v6h6"/><path d="M12 18v-7"/><path d="m9 14 3-3 3 3"/></svg></div>
   <h2 class="srx-drop-title">Mulai dengan RKA-K/L atau FA Detail</h2>
-  <p class="srx-drop-desc">Seret Excel <b>RKA-K/L per satker</b> atau <b>Laporan FA Detail (16 Segmen)</b> dari SAKTI ke sini.</p>
+  <p class="srx-drop-desc">Seret <b>RKA-K/L per satker</b> atau <b>Laporan FA Detail (16 Segmen)</b> dari SAKTI ke sini, bentuk Excel atau PDF.</p>
   <div class="srx-drop-actions">
     <button type="button" class="srx-btn primary" data-srx-pick="srx-file">Pilih file…</button>
     <button type="button" class="srx-btn" data-srx-pick="srx-dir">Pilih folder…</button>
@@ -733,7 +746,7 @@
         } else {
             pkgs = state.rup.slice();
             head.innerHTML = allHeadHtml(A, pkgs);
-            pkgs = state.recFilter ? pkgs.filter(p => (A.pkg.get(p.id) || {}).rec === state.recFilter) : state.belum.concat(pkgs);
+            pkgs = state.recFilter ? pkgs.filter(p => !p.milikLain && (A.pkg.get(p.id) || {}).rec === state.recFilter) : state.belum.concat(pkgs);
         }
         const taFile = state.file ? fileTahun() : 0;
         if (taFile && taFile !== ctx.tahun) {
@@ -748,6 +761,7 @@
             const pa = pairIds.has(a.id) ? 0 : 1, pb = pairIds.has(b.id) ? 0 : 1;
             if (pa !== pb) return pa - pb;
             if (!a.belum !== !b.belum) return a.belum ? -1 : 1;
+            if (!a.milikLain !== !b.milikLain) return a.milikLain ? 1 : -1;
             const ra = REC[(A.pkg.get(a.id) || {}).rec || 'NONE'].order, rb = REC[(A.pkg.get(b.id) || {}).rec || 'NONE'].order;
             return ra - rb || b.total - a.total;
         });
@@ -779,9 +793,11 @@
         const parts = [chip('', 'Semua', pkgs.length)];
         if (state.rka) for (const k of ['BATAL', 'PECAH', 'REVISI', 'CEK', 'TETAP']) if (c[k]) parts.push(chip(k, CHIP_LABEL[k], c[k]));
         const tot = pkgs.reduce((t, p) => t + p.total, 0);
+        const lain = pkgs.filter(p => p.milikLain).length;
         return `<div class="srx-fh"><div class="srx-summary"><span class="srx-summary-title">${pkgs.length} paket terumumkan · TA ${esc(String(ctx.tahun))}</span>` +
             `<span class="srx-summary-total">${rpTxt(tot)}</span></div>` +
             (state.rka ? `<div class="srx-chips" aria-label="Saring menurut usulan">${parts.join('')}</div>` : '') +
+            (lain ? `<div class="srx-hint">${pkgs.length - lain} ${ketLain().sendiri}, ${lain} ${ketLain().hitung} (hanya dibaca, supaya belanjanya tidak dikira belum berpaket).</div>` : '') +
             (state.belum.length ? `<div class="srx-yearwarn srx-belum">${state.belum.length} paket Final Draft (${rpTxt(state.belum.reduce((t, p) => t + p.total, 0))}) ` +
                 'belum diumumkan, jadi tidak termasuk hitungan di atas. Paketnya ada di urutan teratas.</div>' : '') +
             `<div class="srx-hint">${state.rka
@@ -853,7 +869,15 @@
             return `<div class="srx-card" data-id="${esc(p.id)}">` +
                 `<div class="c-row"><div class="c-name">${esc(p.nama)}</div><div class="c-total">${rpTxt(p.total)}</div></div>` +
                 `<div class="c-row c-sub"><span class="c-meta" title="${esc(maks)}">${meta}</span><span class="srx-tag rec-REVISI">Belum diumumkan</span></div>` +
-                '<div class="c-act"><button type="button" class="srx-act is-rec" data-act="UMUMKAN" title="Buka paket ini di daftar SiRUP, lalu centang Umumkan Paket">Umumkan di SiRUP ↗</button></div></div>';
+                (jenisPeran(ctx.role) === 'PPK' ? '<div class="c-sum">Menunggu diumumkan KPA di SiRUP.</div></div>'
+                    : '<div class="c-act"><button type="button" class="srx-act is-rec" data-act="UMUMKAN" title="Buka paket ini di daftar SiRUP, lalu centang Umumkan Paket">Umumkan di SiRUP ↗</button></div></div>');
+        }
+        if (p.milikLain) {
+            return `<div class="srx-card" data-id="${esc(p.id)}">` +
+                `<div class="c-row"><div class="c-name">${esc(p.nama)}</div><div class="c-total">${rpTxt(p.total)}</div></div>` +
+                `<div class="c-row c-sub"><span class="c-meta" title="${esc(maks)}">${meta}</span>` +
+                (isPair ? '<span class="srx-tag pair" title="Nama atau nilainya mirip item RKA yang ditunjuk">↔ pasangan</span>' : '') +
+                '<span class="srx-tag rec-TETAP" title="' + esc(ketLain().tip) + '">' + esc(ketLain().tag) + '</span></div></div>';
         }
         const sum = cardSummary(r);
         const tag = TAG_LABEL[r.rec] ? `<span class="srx-tag rec-${r.rec}">${esc(TAG_LABEL[r.rec])}</span>` : '';
@@ -1223,7 +1247,7 @@
             (!batal && rows.length ? `<table class="pop-diff">${rowHtml}</table>` : '') +
             `<label class="pop-field" for="srx-alasan">Alasan revisi <span>(wajib, tercatat di SiRUP)</span></label>` +
             `<textarea id="srx-alasan" rows="3" maxlength="500"${pop.busy || pop.done ? ' disabled' : ''}>${esc(pop.alasan)}</textarea>` +
-            `<p class="pop-warn">Langsung tersimpan di SiRUP atas nama akun yang sedang login${ctx.role ? ' (' + esc(ctx.role) + ')' : ''}. ` +
+            `<p class="pop-warn">Langsung tersimpan di SiRUP atas nama akun yang sedang login${ctx.role ? ' (' + esc(namaPeran(ctx.role)) + ')' : ''}. ` +
             (batal ? 'Paket yang sudah batal hanya bisa diaktifkan kembali dengan persetujuan PA/KPA.'
                    : 'Paket lama langsung diganti paket baru berstatus Final Draft, dan paket baru itu masih harus Anda umumkan di SiRUP. Hanya anggaran di atas yang berubah; lokasi, jadwal, metode, dan isian lainnya tetap.' +
                      (/@\s*\d/.test(p.uraian || '') ? ' Rincian item di uraian dan spesifikasi pekerjaan juga tetap seperti sekarang, jadi bisa tidak sama lagi dengan pagu baru.' : '')) + '</p>' +
@@ -1467,7 +1491,7 @@
                                   LINE_TEXT[L.status] || L.status, pr, L.rkaPagu != null ? L.rkaPagu : null,
                                   info ? info.akunPagu : null, info ? info.rupSum : null, r.label,
                                   ch ? (ch.hapus ? 'hapus baris' : (ch.newMak && ch.newMak !== ch.mak ? 'MAK ' + ch.newMak + '; ' : '') + 'pagu ' + Math.round(ch.neu).toLocaleString('id-ID')) : '',
-                                  r.changes.length ? r.newTotal : null, r.reasons.join(' | ')];
+                                  r.changes.length ? r.newTotal : null, (p.milikLain ? [ketLain().tag] : []).concat(r.reasons).join(' | ')];
                     [4, 6, 9, 10, 11, 14].forEach(c => { row.getCell(c).numFmt = '#,##0'; });
                     row.alignment = { vertical: 'top', wrapText: true };
                 }

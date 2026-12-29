@@ -103,7 +103,14 @@
         const rkaData = [];
         const iss = { tidakDikenal: [], yatim: 0, nilaiDiK: 0, akunSelisih: [], kompSelisih: [], progSelisih: [],
                       blokirBaris: 0, blokirPagu: 0, tanpaSub: 0, lockBaris: 0, lockPagu: 0 };
-        let prog = null, keg = null, kro = null, ro = null, komp = null, sub = null, akun = null;
+        let prog = null, keg = null, kro = null, ro = null, komp = null, sub = null, akun = null, kodeTadi = '';
+        function sambungNama(s) {
+            if (!s) return;
+            const gabung = (x, k) => { x[k] = `${x[k]} ${s}`.trim(); };
+            if (komp) { const r = komp.rows[komp.rows.length - 1]; gabung(r, 'desc'); if (r.level === 0) gabung(komp, 'name'); }
+            else if (ro || kro || keg) gabung(ro || kro || keg, 'name');
+            else if (prog) { gabung(prog, 'name'); gabung(prog, 'text'); }
+        }
 
         function tutupAkun() {
             if (akun && komp) {
@@ -138,6 +145,10 @@
             }
             const pagu = numOf(c[FA.PAGU]);
             const b = strOf(c[1]), cc = strOf(c[2]), e = strOf(c[4]), f = strOf(c[5]), h = strOf(c[7]), it = strOf(c[13]);
+            // Uraian yang terpotong pergantian halaman: kodenya diulang tanpa pagu. Sambung ke baris tadi.
+            const kode = /^\*/.test(b) ? '' : [b, cc, e, f, h].join('|');
+            if (kode && kode === kodeTadi && pagu === null) { sambungNama(faName(c, h ? 8 : f ? 6 : e ? 5 : cc ? 3 : 2)); continue; }
+            if (kode && !/^\|+$/.test(kode)) kodeTadi = kode;
             let m;
             if (b && (m = b.match(/^([A-Z]{2,3})$/))) {
                 tutupKomp();
@@ -427,16 +438,18 @@
     }
 
     // Dari pilihan pengguna (satu file, beberapa file, atau satu folder utuh)
-    // ambil Excel RKAKL milik satker yang sedang login.
+    // ambil RKA-K/L atau FA Detail (Excel atau PDF) milik satker yang sedang login.
     function chooseFile(files) {
-        const xlsx = files.filter(f => /\.xlsx$/i.test(f.name) && !/^~\$/.test(f.name));
+        const xlsx = files.filter(f => /\.(xlsx|pdf)$/i.test(f.name) && !/^~\$/.test(f.name));
         const kode = ctx.satkerKode;
         const nama = (f) => f.webkitRelativePath || f.name;
         const cocok = kode ? xlsx.filter(f => kodeFromName(f.name) === kode) : [];
         // Nama file SAKTI memuat versi DIPA dan tanggal unduh; urutan menurun
         // menaruh revisi/tanggal terbaru di depan.
-        cocok.sort((a, b) => nama(b).localeCompare(nama(a), 'id', { numeric: true }));
-        if (xlsx.length === 0) return { error: 'Tidak ada file .xlsx di pilihan ini.' };
+        // Dokumen yang sama dalam dua bentuk (folder "Excel" dan "PDF"): Excel didahulukan.
+        const dok = (f) => nama(f).replace(/\.(xlsx|pdf)$/i, '').replace(/(^|\/)(excel|pdf)(?=\/)/gi, '$1');
+        cocok.sort((a, b) => dok(b).localeCompare(dok(a), 'id', { numeric: true }) || /\.pdf$/i.test(a.name) - /\.pdf$/i.test(b.name));
+        if (xlsx.length === 0) return { error: 'Tidak ada file .xlsx atau .pdf di pilihan ini.' };
         if (cocok.length > 0) return { file: cocok[0], lain: cocok.slice(1) };
         if (xlsx.length === 1 && !kodeFromName(xlsx[0].name)) return { file: xlsx[0], unverified: true };
         const lainKode = Array.from(new Set(xlsx.map(f => kodeFromName(f.name)).filter(Boolean)));
@@ -450,21 +463,32 @@
     }
 
     async function loadRkaFile(file) {
-        const { rows } = await readExcelSheet(file);
-        const fmt = detectFormat(rows);
+        const pdf = /\.pdf$/i.test(file.name) ? await bacaPdf(file) : null;
+        const rows = pdf ? pdf.rows : (await readExcelSheet(file)).rows;
+        const fmt = pdf ? pdf.fmt : detectFormat(rows);
         if (!fmt) {
-            throw new Error(`Format "${file.name}" belum dikenali. Yang dikenali: Excel RKA-K/L per satker dari SAKTI ` +
-                            '(kode di kolom A, uraian di D, jumlah di J) dan Excel Laporan FA Detail 16 Segmen ' +
-                            '("Laporan Ketersediaan Dana Detail").');
+            throw new Error(`Format "${file.name}" belum dikenali. Yang dikenali: RKA-K/L per satker ("Rincian Kertas Kerja ` +
+                            'Satker") dan Laporan FA Detail 16 Segmen ("Laporan Ketersediaan Dana Detail") dari SAKTI, ' +
+                            'dalam bentuk Excel (.xlsx) atau PDF.');
         }
         const { rkaData, iss, meta } = fmt === 'FA' ? parseFaRows(rows) : Object.assign(parseRkaExcelRows(rows), { meta: { jenis: 'RKAKL' } });
-        if (fmt === 'FA' && meta.satker && ctx.satkerKode && meta.satker !== ctx.satkerKode) {
-            throw new Error(`"${file.name}" adalah FA Detail satker ${meta.satker}, sedangkan yang login satker ${ctx.satkerKode}. ` +
+        if (pdf && fmt === 'RKAKL') Object.assign(meta, { satker: pdf.kontrol.satker, ta: pdf.kontrol.ta });
+        if (meta.satker && ctx.satkerKode && meta.satker !== ctx.satkerKode) {
+            throw new Error(`"${file.name}" adalah ${fmt === 'FA' ? 'FA Detail' : 'RKA-K/L'} satker ${meta.satker}, sedangkan yang login satker ${ctx.satkerKode}. ` +
                             'Paket di panel kanan selalu milik satker yang login.');
         }
         const rka = buildRka(rkaData);
         if (!rka.rows.some(r => r.kind === 'komponen')) {
             throw new Error(`Tidak ada komponen yang terbaca dari "${file.name}".`);
+        }
+        if (pdf && Math.abs(rka.total - pdf.kontrol.total) > 1) {
+            throw new Error(`Jumlah yang terbaca dari "${file.name}" (${rpTxt(rka.total)}) tidak sama dengan jumlah di kepala dokumennya ` +
+                            `(${rpTxt(pdf.kontrol.total)}), jadi file ini tidak dipakai.` + PDF_TOLAK);
+        }
+        // Total saja tidak menangkap halaman yang hilang; rincian tiap akun, komponen, dan program harus genap juga.
+        const ganjil = pdf ? [].concat(iss.akunSelisih, iss.kompSelisih, iss.progSelisih, iss.tidakDikenal, iss.yatim ? [`${iss.yatim} baris tanpa induk`] : []) : [];
+        if (ganjil.length) {
+            throw new Error(`Rincian di "${file.name}" tidak genap di ${ganjil.length} tempat (${ganjil[0]}). Mungkin ada halaman yang kurang.` + PDF_TOLAK);
         }
         rka.meta = meta;
         classifyRka(rka);

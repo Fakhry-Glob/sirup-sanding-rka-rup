@@ -50,7 +50,12 @@
         return '';
     }
 
+    // PKKR dan Struktur Anggaran milik KPA. PPK hanya melihat komponen yang didelegasikan, jadi
+    // sisa pohon PKKR akan tampak belum ada dan diusulkan sebagai node baru (ganda).
+    const bukanKpa = () => jenisPeran(ctx.role) !== 'KPA';
+
     async function loadPk(force) {
+        if (bukanKpa()) { sync.pk = null; sync.pkErr = ''; renderSync(); return; }
         const prob = pkYearProblem();
         if (prob) { sync.pkErr = ''; renderSync(); return; }
         if (!force && sync.pk && sync.pk.tahun === ctx.tahun && sync.pk.rka === state.rka) return;
@@ -94,7 +99,9 @@
             (rka ? `<td class="ref">${rpTxt(c)}</td>` : '') + '</tr>';
         const list = ids => ids.slice(0, 6).join(', ') + (ids.length > 6 ? ', …' : '');
         const overAll = !!rka && totNew > rka._all + 1;
-        const blocked = overAll
+        const blocked = state.lainGagal
+            ? `Daftar publik paket satker gagal dibaca (${state.lainGagal}), jadi jumlah paket terumumkan di atas bisa kurang. Tekan "Baca ulang"; Struktur Anggaran belum bisa disimpan.`
+            : overAll
             ? `Paket terumumkan (Rp ${numTxt(totNew)}) melebihi seluruh pagu belanja akun 52–58 di file RKA (Rp ${numTxt(rka._all)}), jadi pasti ada paket ganda ` +
               'atau paket yang seharusnya dibatalkan. Selesaikan usulan Batal/Revisi di panel kanan dulu; Struktur Anggaran belum bisa disimpan.'
             : s.target.unread > 0
@@ -120,8 +127,9 @@
         if (blocked) html += `<p class="sy-block">${esc(blocked)}</p>`;
         else if (!diffAny) html += '<p class="sy-ok">Struktur Anggaran sudah sama dengan paket terumumkan.</p>';
         if (sync.saConfirm && !blocked && diffAny) {
-            html += `<p class="sy-warn">Simpan Struktur Anggaran TA ${s.tahun} sesuai kolom "Paket terumumkan"? Langsung tersimpan di SiRUP atas nama akun yang sedang login${ctx.role ? ' (' + esc(ctx.role) + ')' : ''}.</p>`;
+            html += `<p class="sy-warn">Simpan Struktur Anggaran TA ${s.tahun} sesuai kolom "Paket terumumkan"? Langsung tersimpan di SiRUP atas nama akun yang sedang login${ctx.role ? ' (' + esc(namaPeran(ctx.role)) + ')' : ''}.</p>`;
         }
+        if (bukanKpa()) return html + '<p class="sy-block">Struktur Anggaran hanya bisa diperbarui oleh akun KPA. Tabel ini untuk dilihat saja.</p><div class="sy-foot"><button type="button" class="srx-btn" data-sync="sa-reload">Baca ulang</button></div>';
         if (sync.saMsg) html += `<p class="sy-msg${sync.saBad ? ' bad' : ''}" role="status">${esc(sync.saMsg)}</p>`;
         html += '<div class="sy-foot">';
         if (sync.saConfirm && !blocked && diffAny) {
@@ -135,6 +143,7 @@
     }
 
     function pkHtml() {
+        if (bukanKpa()) return `<p class="sy-block">PKKR hanya bisa disesuaikan lewat akun KPA. Akun ini (${esc(namaPeran(ctx.role) || 'peran tidak terbaca')}) hanya melihat sebagian PKKR, jadi perbandingannya dengan file RKA tidak lengkap.</p>`;
         const prob = pkYearProblem();
         if (prob) return `<p class="sy-status">${esc(prob)}</p>`;
         if (sync.pkLoading) return `<p class="sy-status">${esc(sync.pkProgress || 'Membaca PKKR…')}</p>`;
@@ -185,7 +194,7 @@
         }
         if (sync.pkConfirm && steps.length) {
             html += `<p class="sy-warn">Jalankan ${steps.length} langkah di atas berurutan? Setiap langkah langsung tersimpan di SiRUP atas nama akun yang sedang login` +
-                `${ctx.role ? ' (' + esc(ctx.role) + ')' : ''}, dengan alasan revisi "Penambahan Anggaran" atau "Pengurangan Anggaran". Proses berhenti di langkah pertama yang ditolak.</p>`;
+                `${ctx.role ? ' (' + esc(namaPeran(ctx.role)) + ')' : ''}, dengan alasan revisi "Penambahan Anggaran" atau "Pengurangan Anggaran". Proses berhenti di langkah pertama yang ditolak.</p>`;
         }
         if (sync.pkMsg) html += `<p class="sy-msg${sync.pkBad ? ' bad' : ''}" role="status">${esc(sync.pkMsg)}</p>`;
         html += '<div class="sy-foot">';
@@ -243,7 +252,7 @@
             return;
         }
         if (/^nw-/.test(what)) { onNwClick(what, b, e); return; }
-        if (what === 'sa-reload') { loadSa(true); return; }
+        if (what === 'sa-reload') { if (state.lainGagal) loadRupFor(ctx.tahun); else loadSa(true); return; }
         if (what === 'pk-reload') { sync.pkDone = false; loadPk(true); return; }
         if (what === 'sa-apply') { sync.saConfirm = true; sync.saMsg = ''; renderSync(); return; }
         if (what === 'sa-back') { sync.saConfirm = false; renderSync(); return; }

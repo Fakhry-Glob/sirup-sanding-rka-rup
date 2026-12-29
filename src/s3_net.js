@@ -32,6 +32,15 @@
             'query RupPaketSwakelolaDetail($input: PaketSwakelolaDetailInput!) { rupPaketSwakelolaDetail(input: $input) { ' +
             '__typename ... on PaketSwakelolaDetail { id status isAktif isFinalDraft isDiumumkan nama totalPagu tahunAnggaran ' +
             'tipe anggaran { mak pagu sumberDana { name } } } ' + GENERIC + ' } }',
+        institusi:
+            'query getInstitutionByID($id: String!) { getInstitutionByID(id: $id) { __typename ... on Institution { satker { kodeSatker namaSatker } } ' + GENERIC + ' } }',
+        // Daftar publik SiRUP (menu Cari Paket): paket terumumkan seluruh satker, tanpa melihat pemiliknya.
+        publikPenyedia:
+            'query RupPaketPenyedia($input: PaketPenyediaListInput!) { rupPaketPenyedia(input: $input) { __typename ' +
+            '... on PaketPenyediaListResponse { items { id name pagu } total perPage currentPage lastPage } ' + GENERIC + ' } }',
+        publikSwakelola:
+            'query RupPaketSwakelola($input: PaketSwakelolaListInput!) { rupPaketSwakelola(input: $input) { __typename ' +
+            '... on PaketSwakelolaListResponse { items { id name pagu } total perPage currentPage lastPage } ' + GENERIC + ' } }',
         // Opsi revisi yang diizinkan server untuk satu paket (dipakai SiRUP untuk
         // modal "Revisi Paket"): PEMBATALAN, SATU_KE_SATU, SATU_KE_BANYAK, ...
         pilihanPenyedia:
@@ -45,6 +54,24 @@
             'aktif allowedOptions id isPpk nama status statusLabel tahunAnggaran umumkan ' +
             'cancelBlockedMessage @include(if: $withRealization) } } ' + GENERIC + ' } }'
     };
+
+    // Peran akun yang login. Di K/L, SiRUP menulis "PPK" untuk PPK dan "KPAKL" untuk KPA.
+    // PPK membuat dan memfinalkan paket; KPA mengumumkannya.
+    function jenisPeran(r) {
+        const s = String(r || '').toUpperCase();
+        return /^PPK/.test(s) ? 'PPK' : /^KPA/.test(s) ? 'KPA' : /^PA(KL|PD)?$/.test(s) ? 'PA' : /^ADMIN_?RUP/.test(s) ? 'ADMIN_RUP' : '';
+    }
+    const namaPeran = (r) => ({ PPK: 'PPK', KPA: 'KPA', PA: 'PA', ADMIN_RUP: 'Admin RUP' })[jenisPeran(r)] || String(r || '');
+
+    // Cookie login dipakai bersama oleh semua tab. Bila pengguna berganti akun di tab lain selagi
+    // panel terbuka, daftar di panel masih milik akun lama, jadi tidak boleh ada yang disimpan.
+    async function pastikanAkun(hanyaKpa) {
+        const uc = await gql(Q.userContext, { input: ctx.tahunHalaman || new Date().getFullYear() }, 'rupUserContext');
+        if (String(uc.realRole || '') !== ctx.role || String(uc.idSatker || '') !== ctx.idSatker) {
+            throw tolak(`Akun yang login sudah berganti (panel ini dibuka sebagai ${namaPeran(ctx.role)}, sekarang ${namaPeran(uc.realRole)}). Belum ada yang disimpan. Muat ulang halaman SiRUP, lalu buka panel ini lagi.`);
+        }
+        if (hanyaKpa && jenisPeran(ctx.role) !== 'KPA') throw tolak('Hanya akun KPA yang bisa menyimpan bagian ini. Belum ada yang disimpan.');
+    }
 
     // SiRUP (Cloudflare) membalas HTTP 429 bila permintaan terlalu rapat, dengan jeda di
     // Retry-After. Semua permintaan baca berhenti sampai jedanya lewat, lalu dilanjutkan.
@@ -140,6 +167,16 @@
         return m ? parseInt(m[1], 10) : null;
     }
 
+    // Id institusi akun yang login, dari data sesi yang ditanam SiRUP di halamannya. Hanya id itu
+    // yang diambil; token di data yang sama tidak dibaca.
+    function idInstitusi() {
+        for (const s of document.querySelectorAll('script:not([src])')) {
+            const m = /institutionId\\*"\s*:\s*\\*"([0-9A-Z]{26})\b/.exec(s.textContent || '');
+            if (m) return m[1];
+        }
+        return '';
+    }
+
     async function detectContext() {
         ctx.tahunHalaman = selectedYearFromPage();
         const uc = await gql(Q.userContext, { input: ctx.tahunHalaman || new Date().getFullYear() }, 'rupUserContext');
@@ -161,6 +198,16 @@
                     ctx.satkerName = info.namaSatker || '';
                     break;
                 }
-            } catch (e) { /* coba tahun berikutnya */ }
+            } catch (e) {
+                if (/kewenangan|Forbidden/i.test(e.message)) break;            // akun PPK: ditolak untuk semua tahun
+            }
+        }
+        // SiRUP tidak membuka info RKA untuk PPK; kode satkernya ada di data institusi.
+        const inst = ctx.satkerKode ? '' : idInstitusi();
+        if (inst) {
+            try {
+                const st = (await gql(Q.institusi, { id: inst }, 'getInstitutionByID')).satker || {};
+                if (/^\d{6}$/.test(String(st.kodeSatker || ''))) { ctx.satkerKode = String(st.kodeSatker); ctx.satkerName = st.namaSatker || ''; }
+            } catch (e) { console.warn('[SYNC RKA] kode satker tidak terbaca:', e.message); }
         }
     }

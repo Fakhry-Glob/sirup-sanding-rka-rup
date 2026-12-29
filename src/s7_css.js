@@ -2314,6 +2314,14 @@
 #srx-ws .srx-sheet .nw-yakin td { padding: 3px 0; border: 0; white-space: normal; }
 #srx-ws .srx-sheet .nw-cek li { margin-bottom: 5px; }
 #srx-ws .srx-sheet .nw-cek ul { max-height: 260px; }
+#srx-ws .srx-sheet .nw-judul { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+#srx-ws .srx-sheet .nw-induk { margin: 8px 0 4px; }
+#srx-ws .srx-sheet .nw-induk .nw-c { align-items: flex-start; }
+#srx-ws .srx-sheet .nw-pecah th,
+#srx-ws .srx-sheet .nw-pecah td { text-align: left; vertical-align: top; }
+#srx-ws .srx-sheet .nw-pecah td:first-child { white-space: normal; min-width: 260px; }
+#srx-ws .srx-sheet .nw-pecah th:last-child,
+#srx-ws .srx-sheet .nw-pecah td.rp { text-align: right; }
 
 #srx-ws .srx-sheet .sy-foot {
   display: flex;

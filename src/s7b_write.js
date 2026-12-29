@@ -27,6 +27,10 @@
             '... on CreatePaketPenyediaResponse { id kodeRup nama status sumber totalPagu } ... on GenericError { code message reqId } } }',
         RupCreateProgram: 'mutation RupCreateProgram($input: ProgramInput!) { rupCreateProgram(input: $input) { __typename ... on Program { id } ... on GenericError { code message reqId } } }',
         RupUpdateProgram: 'mutation RupUpdateProgram($input: ProgramUpdateInput!) { rupUpdateProgram(input: $input) { __typename ... on Program { id } ... on GenericError { code message reqId } } }',
+        RupRevisePaketPenyediaSatuKeBanyak: 'mutation RupRevisePaketPenyediaSatuKeBanyak($input: RevisePaketPenyediaSatuKeBanyakInput!, $withRealization: Boolean! = false) { ' +
+            'rupRevisePaketPenyediaSatuKeBanyak(input: $input) { __typename ... on RevisePaketPenyediaSatuKeBanyakResponse { pakets { paketId kodeRup nama status totalPagu } ' +
+            'sourcePaketId sourceStatus message announceReminder @include(if: $withRealization) } ' +
+            '... on RealizationValidationError { reqId code message action violations realization { minimumPagu unavailableMessage isUsed summary } } ... on GenericError { code message reqId } } }',
         RupCreateKegiatan: 'mutation RupCreateKegiatan($input: KegiatanInput!) { rupCreateKegiatan(input: $input) { __typename ... on Kegiatan { id } ... on GenericError { code message reqId } } }',
         RupUpdateKegiatan: 'mutation RupUpdateKegiatan($input: KegiatanUpdateInput!) { rupUpdateKegiatan(input: $input) { __typename ... on Kegiatan { id } ... on GenericError { code message reqId } } }',
         RupCreateNodeKL: 'mutation RupCreateNodeKL($input: NodeKLInput!) { rupCreateNodeKL(input: $input) { __typename ... on NodeKL { id } ... on GenericError { code message reqId } } }',
@@ -37,6 +41,7 @@
     const MUT_OK = {
         RupRevisePaketPenyedia: 'RevisePaketPenyediaResponse', RupInisiasiRevisiPaketBatal: 'InisiasiRevisiPaketBatalResponse',
         RupUpdateManualStrukturAnggaran: 'RupUpdateManualStrukturAnggaranResponse', RupCreatePaketPenyedia: 'CreatePaketPenyediaResponse',
+        RupRevisePaketPenyediaSatuKeBanyak: 'RevisePaketPenyediaSatuKeBanyakResponse',
         RupCreateProgram: 'Program', RupUpdateProgram: 'Program', RupCreateKegiatan: 'Kegiatan', RupUpdateKegiatan: 'Kegiatan',
         RupCreateNodeKL: 'NodeKL', RupUpdateNodeKL: 'NodeKL'
     };
@@ -200,8 +205,9 @@
         return '';
     }
 
-    // Susun input revisi 1→1 dari data SiRUP terbaru + usulan tool.
-    async function buildRevise(p, r, alasan) {
+    // Isian paket menurut SiRUP saat ini, dalam bentuk formulir. Ditolak bila anggarannya
+    // sudah berbeda dari yang ditampilkan panel.
+    async function formTerbaru(p) {
         const [d, jl, blu] = await Promise.all([
             gql(Q_FORM_DETAIL, { input: { id: p.id, tahunAnggaran: p.tahun } }, 'rupPaketPenyediaDetail'),
             jenisIdCache ? Promise.resolve(null) : gql(Q_JENIS, { input: { pagination: { page: 1, perPage: 100 } } }, 'rupJenisPengadaans'),
@@ -219,6 +225,25 @@
         const f = formFromDetail(d, jenisIdCache || {});
         if (f.jenisPengadaan.some(j => !j.jenisPengadaan)) throw new Error('Jenis pengadaan paket tidak dikenali. Revisi lewat formulir SiRUP.');
         f.isSatkerBlu = f.pengadaanDikecualikan === false ? bluCache : false;
+        return f;
+    }
+
+    // Syarat formulir SiRUP untuk setiap baris anggaran yang dikirim.
+    function periksaBaris(list) {
+        for (const x of list) {
+            if (!(+x.pagu >= 1)) throw new Error(`Baris ${x._full} bernilai Rp 0. SiRUP menolak pagu 0: isi pagunya atau keluarkan barisnya.`);
+            const ps = parseMak(x._full);
+            const expect = ps.complete ? `${ps.segs[5]}.${ps.segs[6]}` : '';
+            if (!/^[A-Za-z0-9]{2}\.\d{6}$/.test(x.mak) || (expect && expect !== x.mak)) {
+                throw new Error(`MAK ${x._full} tidak bisa diubah ke bentuk pendek SiRUP dengan pasti. Revisi lewat formulir SiRUP.`);
+            }
+            if (!x.komponen) throw new Error(`Baris ${x._full} tidak punya komponen PKKR. Revisi lewat formulir SiRUP.`);
+        }
+    }
+
+    // Susun input revisi 1→1 dari data SiRUP terbaru + usulan tool.
+    async function buildRevise(p, r, alasan) {
+        const f = await formTerbaru(p);
         // Terapkan usulan pada baris anggaran (dicocokkan per MAK + pagu lama).
         const rows = f.sumberDana.map(x => Object.assign({}, x, { _hapus: false }));
         for (const c of r.changes) {
@@ -241,15 +266,7 @@
         }
         f.sumberDana = rows.filter(x => !x._hapus);
         if (!f.sumberDana.length) throw new Error('Semua baris anggaran dikeluarkan: gunakan Batal.');
-        for (const x of f.sumberDana) {
-            if (!(+x.pagu >= 1)) throw new Error(`Baris ${x._full} bernilai Rp 0. SiRUP menolak pagu 0: isi pagunya atau keluarkan barisnya.`);
-            const ps = parseMak(x._full);
-            const expect = ps.complete ? `${ps.segs[5]}.${ps.segs[6]}` : '';
-            if (!/^[A-Za-z0-9]{2}\.\d{6}$/.test(x.mak) || (expect && expect !== x.mak)) {
-                throw new Error(`MAK ${x._full} tidak bisa diubah ke bentuk pendek SiRUP dengan pasti. Revisi lewat formulir SiRUP.`);
-            }
-            if (!x.komponen) throw new Error(`Baris ${x._full} tidak punya komponen PKKR. Revisi lewat formulir SiRUP.`);
-        }
+        periksaBaris(f.sumberDana);
         const total = f.sumberDana.reduce((t, x) => t + (+x.pagu || 0), 0);
         if (Math.abs(total - r.newTotal) > 1) throw new Error('Jumlah pagu hasil susunan tidak sama dengan usulan. Revisi lewat formulir SiRUP.');
         const totalJenis = f.jenisPengadaan.reduce((t, j) => t + (+j.jumlahPagu || 0), 0);
@@ -271,6 +288,7 @@
         const pil = await ensurePilihan(p);
         const blocked = blockedReason(pil, act);
         if (blocked) throw new Error(blocked);
+        await pastikanAkun();
         if (act === 'PEMBATALAN') {
             const input = { tahunAnggaran: Number(p.tahun), jenisPaket: p.jenis === 'PENYEDIA' ? 'PENYEDIA' : 'SWAKELOLA', paketId: String(p.id), alasan: String(alasan).trim() };
             const res = await sendMutation('RupInisiasiRevisiPaketBatal', { input, withRealization: true }, ev);
@@ -286,9 +304,10 @@
         const ingat = typeof res.announceReminder === 'string' ? res.announceReminder.trim() : '';
         const id = res.paketId ? String(res.paketId) : '';
         const umum = Number(res.status) === 3;
-        return { id, umum: umum || !id ? '' : id,
+        const inisiasi = /^Inisiasi/.test(namaStatus(res.status));          // revisi oleh PPK menunggu KPA
+        return { id, umum: umum || inisiasi || !id ? '' : id,
                  msg: `Tersimpan. Paket ${p.id} menjadi ${id || '-'}, pagu ${rpTxt(res.totalPagu)}, status ${namaStatus(res.status)}.` +
-                      (umum ? '' : ' Paket baru ini BELUM DIUMUMKAN: buka di SiRUP, centang "Umumkan Paket", lalu klik "Umumkan Paket Penyedia".') +
+                      (umum ? '' : inisiasi ? ' Revisi ini masih menunggu persetujuan KPA di SiRUP.' : ' Paket baru ini BELUM DIUMUMKAN: buka di SiRUP, centang "Umumkan Paket", lalu klik "Umumkan Paket Penyedia".') +
                       (ingat ? ' ' + ingat : '') };
     }
 
@@ -340,6 +359,7 @@
         if (!target || target.unread > 0) throw new Error('Sebagian pagu paket belum bisa digolongkan per jenis belanja; Struktur Anggaran tidak disimpan.');
         const pusat = {};
         SA_GROUPS.forEach(g => { pusat[g.field] = Math.round(target[g.key] || 0); });
+        await pastikanAkun(true);
         const res = await sendMutation('RupUpdateManualStrukturAnggaran', { input: { tahunAnggaran: Number(tahun), pusat } }, ev);
         if (res.success === false) throw new Error(res.message || 'Struktur Anggaran gagal diperbarui.');
         return res.message || 'Struktur Anggaran berhasil diperbarui.';
@@ -485,6 +505,7 @@
 
     // Jalankan rencana satu per satu; berhenti di kesalahan pertama.
     async function applyPkkrPlan(tahun, plan, ev, onStep) {
+        await pastikanAkun(true);
         const idOf = new Map();               // key -> id node Manual (lama & baru)
         const delegOf = new Map();
         for (const s of plan.steps) {

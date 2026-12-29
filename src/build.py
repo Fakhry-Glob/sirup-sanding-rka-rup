@@ -9,8 +9,8 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parent
 OUT = SRC.parent / 'sirup_baru_sanding.user.js'
-PARTS = ['s1_header', 's2_util', 's3_net', 's4_rka', 's4b_classify', 's5_rup', 's6_match', 's6b_baru',
-         's7b_write', 's7c_buat', 's7_css', 's8_ui', 's8b_sync', 's8c_baru', 's9_init']
+PARTS = ['s1_header', 's2_util', 's3_net', 's4_rka', 's4a_pdf', 's4b_classify', 's5_rup', 's6_match', 's6b_baru',
+         's7b_write', 's7c_buat', 's7_css', 's8_ui', 's8b_sync', 's8c_baru', 's8d_titip', 's8e_induk', 's9_init']
 
 data = b''.join((SRC / f'{p}.js').read_bytes() for p in PARTS)
 teks = data.decode('utf-8')

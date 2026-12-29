@@ -11,7 +11,7 @@ Repo ini berisi dua userscript. Pilih sesuai alamat SiRUP yang dipakai:
 
 # SYNC RKA untuk SiRUP baru
 
-Jendela melayang di SiRUP baru: file RKA-K/L atau FA Detail SAKTI di kiri, paket RUP di kanan.
+Jendela melayang di SiRUP baru: file RKA-K/L atau FA Detail SAKTI (Excel atau PDF) di kiri, paket RUP di kanan.
 Arahkan kursor ke baris anggaran, dan hanya paket yang terkait yang ditampilkan beserta usulannya.
 
 ## Pasang
@@ -19,7 +19,7 @@ Arahkan kursor ke baris anggaran, dan hanya paket yang terkait yang ditampilkan 
 1. Pasang [Tampermonkey](https://www.tampermonkey.net/). Di Chrome, buka `chrome://extensions`, pilih
    Tampermonkey, lalu aktifkan **Izinkan skrip pengguna** (*Allow user scripts*).
 2. Buka [tautan pemasangan SYNC RKA](https://cdn.jsdelivr.net/gh/Fakhry-Glob/sirup-sanding-rka-rup@master/sirup_baru_sanding.user.js)
-   dan klik **Install**.
+   dan klik **Install**. Tautan pendeknya: <https://bit.ly/sync-rka>.
 3. Login ke `pengadaan.inaproc.id/sirup`, lalu klik tombol **SYNC RKA**.
 
 ## Pembaruan otomatis
@@ -36,10 +36,27 @@ sekali lewat tautan itu.
 - File RKA dibaca di browser dan tidak diunggah ke mana pun. Skrip memakai sesi login yang sedang berjalan.
 - Tidak ada yang berubah di SiRUP sebelum pengguna menekan **Simpan ke SiRUP** pada layar sebelum → sesudah.
 - Hasil revisi berstatus Final Draft dan masih harus diumumkan KPA di SiRUP.
-- Paket baru dari RKA: daftar dan Excel untuk semua akun, simpan sebagai Draft hanya untuk PPK.
+- File yang diterima: RKA-K/L per satker dan FA Detail 16 Segmen dari SAKTI, bentuk Excel (.xlsx) atau PDF. PDF hasil
+  pindai tidak bisa dibaca. PDF yang jumlahnya tidak genap, misalnya karena ada halaman yang hilang, ditolak. Bila
+  Excel dan PDF-nya sama-sama ada, Excel yang dipakai: sebagian kecil uraian panjang terpotong di PDF SAKTI.
+- Paket terumumkan satker yang tidak muncul di daftar kelola akun ini, misalnya milik PPK lain, dibaca dari daftar
+  publik SiRUP. Paket itu ikut dihitung, termasuk di Struktur Anggaran, tetapi hanya bisa dibaca. Draft milik PPK
+  lain tidak diperlihatkan SiRUP; bila pagunya sudah terpakai, tool memberi peringatan.
+- Akun PPK: menyimpan paket baru sebagai Draft di komponen yang didelegasikan kepadanya.
+- Akun KPA: SiRUP tidak membuka "Buat Paket" untuk KPA. Setelah mengisi usulannya, KPA punya dua cara:
+  - **Simpan lewat revisi satu ke banyak.** Satu paket terumumkan (paket induk) direvisi menjadi beberapa paket: paket
+    pertama sama persis dengan induknya, usulan menjadi paket kedua dan seterusnya. Kode RUP paket induk berganti, dan
+    semua hasilnya berstatus Final Draft sampai diumumkan. Pakai induk yang belum punya transaksi di SPSE atau e-Katalog.
+    Cara ini membutuhkan paling sedikit satu paket terumumkan di tahun yang sama.
+  - **Titipkan ke PPK.** KPA mengunduh berkas .json, lalu PPK membukanya lewat **Buka berkas dari KPA…**, memeriksa,
+    dan menyimpannya sebagai paket baru.
+- Revisi oleh PPK berstatus Inisiasi Revisi dan menunggu persetujuan KPA. Pengumuman paket selalu oleh KPA.
+- PKKR dan Struktur Anggaran hanya bisa disimpan dari akun KPA. Bila akun yang login berganti selagi panel terbuka,
+  tidak ada yang disimpan sampai halaman SiRUP dimuat ulang.
 - Listrik, telepon, dan air ditandai pengadaan atau non-pengadaan menurut pilihan PPK, tersimpan per satker di browser.
 - Usulan bisa keliru, terutama usulan batal. Keputusan tetap pada PPK dan KPA.
-- Status uji: revisi satu ke satu sudah pernah disimpan di SiRUP. Pembatalan dan pembuatan paket baru belum.
+- Status uji: revisi satu ke satu sudah pernah disimpan di SiRUP. Pembatalan, pembuatan paket baru,
+  revisi satu ke banyak, dan penyimpanan dari akun PPK belum. Coba satu paket dulu dan periksa hasilnya di SiRUP.
 
 ## Merilis versi baru
 

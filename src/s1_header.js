@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         SiRUP Baru — Sanding RKA ↔ RUP (dua panel)
 // @namespace    https://github.com/Fakhry-Glob/sirup-sanding-rka-rup
-// @version      4.5.1
-// @description  SYNC RKA untuk SiRUP baru (pengadaan.inaproc.id/sirup): jendela melayang berisi file RKA-K/L atau FA Detail SAKTI di kiri dan paket terumumkan di kanan. Arahkan kursor ke baris anggaran untuk menyaring paket terkait; tiap paket punya pop-up Adjust / Revisi 1→1 / 1→banyak / Batal; pagu per baris anggaran bisa diisi langsung di pop-up. Belanja RKA yang belum berpaket diusulkan sebagai paket baru (Excel, atau Draft untuk PPK). Item non-pengadaan ditandai; listrik, telepon, dan air menurut pilihan PPK. Perubahan (batal, revisi 1→1, paket baru, PKKR, Struktur Anggaran) disimpan ke SiRUP hanya saat pengguna menekan Simpan ke SiRUP setelah memeriksa perubahan sebelum → sesudah.
+// @version      4.7.0
+// @description  SYNC RKA untuk SiRUP baru (pengadaan.inaproc.id/sirup): jendela melayang berisi file RKA-K/L atau FA Detail SAKTI (Excel atau PDF) di kiri dan paket terumumkan di kanan. Arahkan kursor ke baris anggaran untuk menyaring paket terkait; tiap paket punya pop-up Adjust / Revisi 1→1 / 1→banyak / Batal; pagu per baris anggaran bisa diisi langsung di pop-up. Belanja RKA yang belum berpaket diusulkan sebagai paket baru: PPK menyimpannya sebagai Draft, KPA lewat revisi satu ke banyak atau menitipkan berkasnya ke PPK. Item non-pengadaan ditandai; listrik, telepon, dan air menurut pilihan PPK. Perubahan (batal, revisi, paket baru, PKKR, Struktur Anggaran) disimpan ke SiRUP hanya saat pengguna menekan Simpan ke SiRUP setelah memeriksa perubahan sebelum → sesudah.
 // @author       Fakhry-Glob
 // @match        https://pengadaan.inaproc.id/sirup
 // @match        https://pengadaan.inaproc.id/sirup/*
 // @require      https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js
+// @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js
+// @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js
 // @homepageURL  https://github.com/Fakhry-Glob/sirup-sanding-rka-rup
 // @updateURL    https://cdn.jsdelivr.net/gh/Fakhry-Glob/sirup-sanding-rka-rup@master/sirup_baru_sanding.user.js
 // @downloadURL  https://cdn.jsdelivr.net/gh/Fakhry-Glob/sirup-sanding-rka-rup@master/sirup_baru_sanding.user.js
@@ -26,7 +28,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
 
     // ═════════════════════════════════════════════════════════ KONFIGURASI ══
     const APP_TITLE = 'SYNC RKA';
-    const APP_VERSION = '4.5.1';
+    const APP_VERSION = '4.7.0';
 
     // SiRUP baru (Next.js) mengambil seluruh datanya dari satu endpoint GraphQL.
     // Script membaca lewat QUERY. Data baru berubah ketika pengguna sendiri menekan
@@ -55,6 +57,8 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
         yearConfirmed: false,     // tahun file tak terbaca, tetapi pengguna sudah memastikan
         rup: [],                  // paket terumumkan + baris anggarannya
         belum: [],                // paket Final Draft: aktif, tetapi belum diumumkan
+        idLain: new Set(),        // id paket terumumkan satker yang tidak ada di daftar kelola akun ini
+        lainGagal: '',            // daftar publik paket satker gagal dibaca
         lain: [],                 // baris daftar paket Draft / sedang direvisi (tanpa rincian)
         idAda: new Set(),         // semua id paket yang ada saat daftar dimuat
         rupTahun: null,

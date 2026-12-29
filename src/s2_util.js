@@ -27,7 +27,7 @@
         return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
     }
 
-    // Nama file unduhan per satker diawali kode satker: "123456 - NAMA SATKER ... .xlsx".
+    // Nama file unduhan per satker diawali kode satker: "123456 - NAMA SATKER ... .xlsx" (atau .pdf).
     function kodeFromName(name) {
         const m = String(name || '').match(/(?:^|[\\/])\s*(\d{6})(?=\D|$)/);
         return m ? m[1] : '';
