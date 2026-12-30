@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SiRUP Baru — Sanding RKA ↔ RUP (dua panel)
 // @namespace    https://github.com/Fakhry-Glob/sirup-sanding-rka-rup
-// @version      4.7.0
+// @version      4.8.0
 // @description  SYNC RKA untuk SiRUP baru (pengadaan.inaproc.id/sirup): jendela melayang berisi file RKA-K/L atau FA Detail SAKTI (Excel atau PDF) di kiri dan paket terumumkan di kanan. Arahkan kursor ke baris anggaran untuk menyaring paket terkait; tiap paket punya pop-up Adjust / Revisi 1→1 / 1→banyak / Batal; pagu per baris anggaran bisa diisi langsung di pop-up. Belanja RKA yang belum berpaket diusulkan sebagai paket baru: PPK menyimpannya sebagai Draft, KPA lewat revisi satu ke banyak atau menitipkan berkasnya ke PPK. Item non-pengadaan ditandai; listrik, telepon, dan air menurut pilihan PPK. Perubahan (batal, revisi, paket baru, PKKR, Struktur Anggaran) disimpan ke SiRUP hanya saat pengguna menekan Simpan ke SiRUP setelah memeriksa perubahan sebelum → sesudah.
 // @author       Fakhry-Glob
 // @match        https://pengadaan.inaproc.id/sirup
@@ -28,7 +28,7 @@ var regeneratorRuntime; // eslint-disable-line no-unused-vars
 
     // ═════════════════════════════════════════════════════════ KONFIGURASI ══
     const APP_TITLE = 'SYNC RKA';
-    const APP_VERSION = '4.7.0';
+    const APP_VERSION = '4.8.0';
 
     // SiRUP baru (Next.js) mengambil seluruh datanya dari satu endpoint GraphQL.
     // Script membaca lewat QUERY. Data baru berubah ketika pengguna sendiri menekan

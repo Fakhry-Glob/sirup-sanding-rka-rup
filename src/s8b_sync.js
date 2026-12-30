@@ -20,7 +20,16 @@
         if (first) first.focus({ preventScroll: true });
     }
 
+    // Selagi menyimpan, panel tidak ditutup dan datanya tidak diganti: penyimpanan yang berjalan tanpa
+    // terlihat tidak bisa diawasi atau dihentikan.
+    function sedangSimpan() {
+        if (!sync.saBusy && !sync.pkBusy && !sync.nwBusy) return false;
+        toast(sync.nwSemua && sync.nwSemua.jalan ? 'Masih menyimpan ke SiRUP. Tekan Hentikan bila ingin berhenti.' : 'Masih menyimpan ke SiRUP. Tunggu sampai selesai.', true);
+        return true;
+    }
+
     function closeSync() {
+        if (sedangSimpan()) return;
         sync.open = false;
         const el = $('#srx-sync');
         if (el) { el.hidden = true; el.innerHTML = ''; }
@@ -217,6 +226,8 @@
         const topBadan = badan && badan.dataset.tab === sync.tab ? badan.scrollTop : 0;
         const cek = el.querySelector('.nw-cek');
         if (cek) sync.nwCek = cek.open;
+        const khusus = el.querySelector('.nw-khusus');
+        if (khusus) sync.nwKhusus = khusus.open;
         const tab = (id, label) => `<button type="button" role="tab" class="sy-tab${sync.tab === id ? ' is-on' : ''}" data-sync="tab" data-tab="${id}" ` +
             `aria-selected="${sync.tab === id}">${label}</button>`;
         el.innerHTML = `<div class="sy-head"><b>${sync.tab === 'nw' ? 'Paket baru dari RKA' : 'PKKR &amp; Struktur Anggaran'}</b>` +

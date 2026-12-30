@@ -42,12 +42,23 @@ sekali lewat tautan itu.
 - Paket terumumkan satker yang tidak muncul di daftar kelola akun ini, misalnya milik PPK lain, dibaca dari daftar
   publik SiRUP. Paket itu ikut dihitung, termasuk di Struktur Anggaran, tetapi hanya bisa dibaca. Draft milik PPK
   lain tidak diperlihatkan SiRUP; bila pagunya sudah terpakai, tool memberi peringatan.
-- Akun PPK: menyimpan paket baru sebagai Draft di komponen yang didelegasikan kepadanya.
-- Akun KPA: SiRUP tidak membuka "Buat Paket" untuk KPA. Setelah mengisi usulannya, KPA punya dua cara:
+- **Paket baru dari RKA.** Lokasi, jadwal, asal dana, dan alasan BLU diisi sekali di atas daftar dan dipakai semua
+  paket. Setelah itu tiap paket tinggal ditandai jenis dan metodenya, satu per satu atau beberapa sekaligus. Satker
+  yang belum punya paket sama sekali juga bisa langsung mengisi. Bila paket yang sudah ada umumnya
+  berlokasi sama, lokasi itu menjadi isian awal.
+  - Blok isian itu bisa dikecilkan menjadi satu baris ringkasan, dan tampil kecil sendiri bila sudah lengkap saat panel dibuka.
+  - Metode dari tool hanya saran. Paket baru dianggap siap setelah metodenya dipilih pengguna.
+  - Paket yang lokasi, jadwal, atau dananya berbeda diubah lewat **Rincian**, dan tidak ditimpa isian bersama.
+- Akun PPK: menyimpan paket baru sebagai Draft di komponen yang didelegasikan kepadanya, satu paket atau sekaligus.
+  - **Simpan sekaligus.** Centang paket yang siap, periksa ringkasannya, lalu tekan **Simpan ke SiRUP** sekali. SiRUP hanya
+    menerima satu paket per kiriman, jadi paketnya dikirim berurutan. Pengiriman berhenti pada penolakan pertama, bila
+    jawaban SiRUP tidak jelas, atau bila **Hentikan** ditekan. Yang sudah tersimpan dicatat, sisanya tidak dikirim.
+  - Selama menyimpan, panel tidak bisa ditutup, dan tahun atau file RKA tidak bisa diganti.
+- Akun KPA: SiRUP tidak membuka "Buat Paket" untuk KPA. Setelah menandai usulannya, KPA punya dua cara:
   - **Simpan lewat revisi satu ke banyak.** Satu paket terumumkan (paket induk) direvisi menjadi beberapa paket: paket
     pertama sama persis dengan induknya, usulan menjadi paket kedua dan seterusnya. Kode RUP paket induk berganti, dan
     semua hasilnya berstatus Final Draft sampai diumumkan. Pakai induk yang belum punya transaksi di SPSE atau e-Katalog.
-    Cara ini membutuhkan paling sedikit satu paket terumumkan di tahun yang sama.
+    Cara ini membutuhkan paling sedikit satu paket terumumkan di tahun yang sama. Bila belum ada, pakai cara kedua.
   - **Titipkan ke PPK.** KPA mengunduh berkas .json, lalu PPK membukanya lewat **Buka berkas dari KPA…**, memeriksa,
     dan menyimpannya sebagai paket baru.
 - Revisi oleh PPK berstatus Inisiasi Revisi dan menunggu persetujuan KPA. Pengumuman paket selalu oleh KPA.

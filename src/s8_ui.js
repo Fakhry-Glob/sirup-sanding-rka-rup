@@ -218,7 +218,7 @@
 <div class="srx-pop" id="srx-pop" role="dialog" aria-modal="false" hidden></div>
 <div class="srx-sheet" id="srx-sync" role="dialog" aria-modal="true" aria-label="Paket baru, Struktur Anggaran, dan PKKR" hidden></div>
 <div class="srx-toast" id="srx-toast" role="status" hidden></div>
-<div class="srx-foot">SiRUP hanya berubah lewat tombol "Simpan ke SiRUP", satu revisi atau satu bagian per klik, setelah perubahannya Anda periksa.</div>`;
+<div class="srx-foot">SiRUP hanya berubah lewat tombol "Simpan ke SiRUP", satu revisi, satu bagian, atau satu daftar paket per klik, setelah isinya Anda periksa.</div>`;
         scrim.appendChild(ws);
         document.body.appendChild(scrim);
         scrimAktif = scrim;
@@ -256,7 +256,7 @@
 
     function closeWorkspace() {
         const scrim = document.getElementById('srx-scrim');
-        if (!scrim || scrim.classList.contains('is-closing')) return;
+        if (!scrim || scrim.classList.contains('is-closing') || sedangSimpan()) return;
         closePop();
         scrimAktif = null;
         scrim.classList.add('is-closing');
@@ -309,6 +309,7 @@
         $('#srx-year').addEventListener('change', (e) => {
             const y = parseInt(e.target.value, 10);
             if (!y || y === ctx.tahun) return;
+            if (sedangSimpan()) { e.target.value = String(ctx.tahun); return; }
             ctx.tahun = y;
             state.yearConfirmed = true;          // pengguna memilih tahun sendiri
             checkFileYear();
@@ -402,6 +403,7 @@
     // ─── File ────────────────────────────────────────────────────────────────
     async function onFiles(fileList) {
         const files = Array.from(fileList || []).filter(f => f && f.size > 0);
+        if (files.length && sedangSimpan()) return;
         if (!files.length) {
             if (fileList && fileList.length) setFileStatus('File yang dipilih kosong (0 byte). Bila tersimpan di OneDrive, buka dulu file itu supaya terunduh, lalu pilih lagi.', 'bad');
             return;

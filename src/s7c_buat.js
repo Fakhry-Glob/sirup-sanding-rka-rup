@@ -12,6 +12,8 @@
     const Q_SUMBER = 'query RupSumberDanas($input: RupSumberDanaListInput!) { rupSumberDanas(input: $input) { ' +
         '__typename ... on RupListResponse { items { id name } } ' + GENERIC + ' } }';
     const Q_METODE = 'query RupMetodePengadaan($input: RupLookupListInput) { rupMetodePengadaan(input: $input) { items { id name } } }';
+    const Q_WILAYAH = (nama, ty) => `query ${nama}($input: ${ty}!) { ${nama[0].toLowerCase() + nama.slice(1)}(input: $input) { __typename ... on RupListResponse { items { id name } pagination { lastPage total } } ${GENERIC} } }`;
+    const Q_PROVINSI = Q_WILAYAH('RupProvinsis', 'RupProvinsiListInput'), Q_KABUPATEN = Q_WILAYAH('RupLokasis', 'RupLokasiListInput');
     const BATAS_UMK = 15e9;                   // di atas ini SiRUP meminta persentase usaha kecil
     const MAKS_TEKS = 255;                    // batas volume dan alasan di formulir SiRUP
 
@@ -54,6 +56,32 @@
         data.apbn = apbn[0].id;
         acuanCache = { tahun, data };
         return data;
+    }
+
+    // Provinsi dan kabupaten/kota dari daftar SiRUP. Dibaca sampai halaman terakhir: daftar yang
+    // terpotong akan membuat lokasi yang benar tidak bisa dipilih.
+    async function semuaWilayah(query, field, filter) {
+        const items = [];
+        let total = 0;
+        for (let page = 1, last = 1; page <= last && page <= 50; page++) {
+            const n = await gql(query, { input: Object.assign(filter ? { filter } : {}, { pagination: { page, perPage: 100 } }) }, field);
+            (n.items || []).forEach(x => items.push({ id: String(x.id), name: String(x.name || '') }));
+            last = Number(n.pagination && n.pagination.lastPage) || 1;
+            total = Number(n.pagination && n.pagination.total) || 0;
+        }
+        if (!items.length || items.length < total) throw new Error(`Daftar wilayah SiRUP baru terbaca ${items.length} dari ${total}.`);
+        return items;
+    }
+    const wilayah = { prov: null, kab: new Map(), err: '' };        // kab: id provinsi → daftar; null = sedang dibaca
+    async function muatProvinsi() {
+        if (wilayah.prov) return;
+        try { wilayah.prov = await semuaWilayah(Q_PROVINSI, 'rupProvinsis'); wilayah.err = ''; } catch (e) { wilayah.err = e.message; }
+    }
+    async function muatKabupaten(id) {
+        if (!id || wilayah.kab.has(id)) return;
+        wilayah.kab.set(id, null);
+        try { wilayah.kab.set(id, await semuaWilayah(Q_KABUPATEN, 'rupLokasis', { provinsiId: id })); wilayah.err = ''; }
+        catch (e) { wilayah.kab.delete(id); wilayah.err = e.message; }
     }
 
     // Pagu terpakai tiap komponen menurut SiRUP dikurangi paket yang terlihat oleh akun ini.
@@ -104,55 +132,74 @@
         return { opsi, saran: opsi.length === 1 || (semua && opsi[0].n >= 0.9 * semua) ? opsi[0].id : '' };
     }
 
-    // Lokasi, asal dana, dan alasan BLU dicontoh dari paket satker ini sendiri: MAK yang sama,
-    // lalu akun yang sama, lalu paket apa saja; bila tahun ini masih kosong, dari tahun sebelumnya.
-    const contohCache = new Map();
-    let contohLama = null;
-    async function cariContoh(key) {
-        const akun = key.split('.')[6];
-        const py = state.rup.filter(p => p.jenis === 'PENYEDIA' && !p.detailError);
-        const p = py.find(q => q.lines.some(l => l.key === key)) || py.find(q => q.lines.some(l => l.segs[6] === akun)) || py[0];
-        let id = p ? p.id : '', tahun = p ? p.tahun : 0;
-        if (!id) {
-            if (!contohLama) {
-                const n = await gql(Q.listPenyedia, { input: { filter: { tahunAnggaran: ctx.tahun - 1 }, sort: { field: 'AUDITUPDATE', direction: 'DESCENDING' },
-                    pagination: { page: 1, perPage: 50 } } }, 'rupKelolaPaketPenyedia');
-                contohLama = (n.items || []).find(x => x.umumkan === true && x.aktif !== false) || {};
-            }
-            if (!contohLama.id) throw new Error('Belum ada paket satker ini yang bisa dicontoh lokasinya. Buat paket pertama di formulir SiRUP.');
-            id = String(contohLama.id); tahun = ctx.tahun - 1;
+    // Isian awal lokasi (dan alasan BLU) dari beberapa paket terbaru satker ini, hanya bila lebih dari separuhnya
+    // berlokasi sama; kalau berbeda-beda, pengguna yang ditanya. Milik akun ini dulu, draf juga boleh;
+    // kekurangannya dari tahun sebelumnya. null = tidak ada paket yang bisa dicontoh.
+    const CONTOH_MAKS = 5;
+    async function cariContoh(draf) {
+        const py = state.rup.concat(state.belum, draf || []).filter(p => p.jenis === 'PENYEDIA' && !p.detailError);
+        const calon = py.filter(q => !q.milikLain).concat(py.filter(q => q.milikLain)).slice(0, CONTOH_MAKS).map(p => [String(p.id), p.tahun]);
+        if (calon.length < CONTOH_MAKS) {
+            const tahun = ctx.tahun - 1;
+            const n = await gql(Q.listPenyedia, { input: { filter: { tahunAnggaran: tahun }, sort: { field: 'AUDITUPDATE', direction: 'DESCENDING' },
+                pagination: { page: 1, perPage: 50 } } }, 'rupKelolaPaketPenyedia').catch(() => ({}));
+            (n.items || []).filter(x => x.umumkan === true && x.aktif !== false).slice(0, CONTOH_MAKS - calon.length).forEach(x => calon.push([String(x.id), tahun]));
         }
-        if (!contohCache.has(id)) {
-            const d = await gql(Q_FORM_DETAIL, { input: { id, tahunAnggaran: tahun } }, 'rupPaketPenyediaDetail');
-            contohCache.set(id, Object.assign({ tahun }, d));
-        }
-        return contohCache.get(id);
+        const baca = await Promise.all(calon.map(([id, tahun]) => gql(Q_FORM_DETAIL, { input: { id, tahunAnggaran: tahun } }, 'rupPaketPenyediaDetail').catch(() => null)));
+        const ada = baca.filter(x => x && (x.lokasi || [])[0] && x.lokasi[0].idProvinsi && x.lokasi[0].idKabupaten);
+        if (!ada.length) return null;
+        const kode = (x) => (x.lokasi.length === 1 ? `${x.lokasi[0].idProvinsi}|${x.lokasi[0].idKabupaten}` : 'banyak ' + x.id), sering = (x) => ada.filter(q => kode(q) === kode(x)).length;
+        const lazim = ada.reduce((a, b) => (sering(b) > sering(a) ? b : a));
+        const blu = ada.find(x => !x.pengadaanDikecualikan && String(x.alasanPengadaanDikecualikan || '').trim());
+        return { lokasi: lazim.lokasi.length === 1 && sering(lazim) > ada.length / 2 ? lazim.lokasi[0] : null, alasanBlu: blu ? blu.alasanPengadaanDikecualikan : '', sama: sering(lazim), dari: ada.length };
     }
 
     const potong = (s, n) => String(s || '').slice(0, n);
 
-    // Isian awal satu paket. Yang tidak bisa dipastikan dibiarkan kosong untuk diisi PPK.
-    function isianBaru(u, acuan, contoh, jadwal) {
+    // Isian awal satu paket dari file RKA. Metode hanya disarankan (_saran): paket baru siap disimpan
+    // setelah metodenya dipilih pengguna. Lokasi, jadwal, dan dana menyusul dari isian bersama.
+    function isianBaru(u, acuan) {
         const metode = metodeUsulan(u);
-        const dari = (contoh.anggaran || []).find(a => parseMak(a.mak).key === u.key);
-        const dana = danaId(acuan, u.dana) || (!u.dana && dari && dari.danaApbn ? String(dari.danaApbn.id) : '');
+        const dana = danaId(acuan, u.dana);
         const jenis = acuan.jenis.find(x => x.name === jenisUsulan(u));
         return {
             tahunAnggaran: String(ctx.tahun), isMultiYear: false, isPpkRequired: false, namaPaket: u.nama,
-            lokasiPekerjaan: (contoh.lokasi || []).slice(0, 1).map(l => ({ provinsi: { id: String(l.idProvinsi), name: l.provinsi },
-                kabupaten: { id: String(l.idKabupaten), name: l.kabupaten }, detailLokasi: l.detilLokasi ?? '' })),
-            volumePekerjaan: potong(u.volume, MAKS_TEKS), uraianPekerjaan: u.uraian, spesifikasiPekerjaan: u.uraian,
+            lokasiPekerjaan: [], volumePekerjaan: potong(u.volume, MAKS_TEKS), uraianPekerjaan: u.uraian, spesifikasiPekerjaan: u.uraian,
             isPraDipa: Number(ctx.tahun) > new Date().getFullYear(), noRenja: '',
-            sumberDana: [{ sumberDana: acuan.apbn, asalDana: dana, mak: shortMakKL(u.key), komponen: komponenBaru(acuan, u.key).saran || '', pagu: u.pagu, _full: u.key }],
+            sumberDana: [{ sumberDana: acuan.apbn, asalDana: dana, mak: shortMakKL(u.key), komponen: '', pagu: u.pagu, _full: u.key }],
             jenisPengadaan: [{ jenisPengadaan: jenis ? jenis.id : '', jumlahPagu: u.pagu }],
             produkDalamNegeri: true, usahaKecilKoperasi: true, alasanUsahaKecil: '',
             aspekEkonomi: false, aspekSosial: false, aspekLingkungan: false,
-            pengadaanDikecualikan: metode === 'Dikecualikan',
-            rencanaMetodePemilihan: (acuan.metode.find(x => x.name === metode) || {}).id || '',
-            isSatkerBlu: acuan.blu, alasanMenggunakanAturanPbjp: acuan.blu && !contoh.pengadaanDikecualikan ? potong(contoh.alasanPengadaanDikecualikan, MAKS_TEKS) : '',
-            jadwalPemilihan: { ...jadwal.jadwalPemilihan }, jadwalKontrak: { ...jadwal.jadwalKontrak }, jadwalPemanfaatan: { ...jadwal.jadwalPemanfaatan },
-            _contoh: contoh.id
+            pengadaanDikecualikan: false, rencanaMetodePemilihan: '',
+            isSatkerBlu: acuan.blu, alasanMenggunakanAturanPbjp: '', ...JADWAL_KOSONG(),
+            _lok: LOKASI_KOSONG(), _saran: metode === 'Dikecualikan' ? 'x' : (acuan.metode.find(x => x.name === metode) || {}).id || '',
+            _danaRka: !!dana, _ubah: new Set()
         };
+    }
+
+    // ─── Isian bersama: ditanya sekali, dipakai semua paket ──────────────────
+    // Lokasi dan jadwal hampir selalu seragam dalam satu satker; asal dana hanya ditanya bila kodenya
+    // tidak tertulis di file RKA, komponen hanya bila satu kode punya beberapa catatan di PKKR.
+    // Kolom yang diubah khusus untuk satu paket dicatat di f._ubah dan tidak ditimpa lagi.
+    const JADWAL_KOSONG = () => ({ jadwalPemilihan: { awal: '', akhir: '' }, jadwalKontrak: { awal: '', akhir: '' }, jadwalPemanfaatan: { awal: '', akhir: '' } });
+    const LOKASI_KOSONG = () => ({ provinsi: { id: '', name: '' }, kabupaten: { id: '', name: '' }, detailLokasi: '' });
+    const isianBersama = (tahun) => ({ tahun, lok: LOKASI_KOSONG(), dari: '', ...JADWAL_KOSONG(), asalDana: '', alasanBlu: '', komponen: new Map() });
+    const kode5 = (key) => key.split('.').slice(0, 5).join('.');
+
+    function pasangLokasi(f, l) {
+        f._lok = { provinsi: { ...l.provinsi }, kabupaten: { ...l.kabupaten }, detailLokasi: l.detailLokasi };
+        f.lokasiPekerjaan = l.provinsi.id && l.kabupaten.id ? [f._lok] : [];
+    }
+
+    function ikutBersama(u, f, acuan, s) {
+        const ubah = f._ubah, sd = f.sumberDana[0];
+        if (!ubah.has('lokasi')) pasangLokasi(f, s.lok);
+        JADWAL.forEach(([k]) => { if (!ubah.has(k)) f[k] = { ...s[k] }; });
+        if (!f._danaRka && !ubah.has('asalDana')) sd.asalDana = s.asalDana;
+        if (acuan.blu && !ubah.has('alasanMenggunakanAturanPbjp')) f.alasanMenggunakanAturanPbjp = s.alasanBlu;
+        const k = komponenBaru(acuan, u.key), ada = (id) => (k.opsi || []).some(x => x.id === id);
+        if (ubah.has('komponen') && !ada(sd.komponen)) ubah.delete('komponen');      // komponennya sudah berganti di SiRUP
+        if (!ubah.has('komponen')) sd.komponen = k.saran || (ada(s.komponen.get(kode5(u.key))) ? s.komponen.get(kode5(u.key)) : '');
     }
 
     // Aturan yang sama dengan formulir SiRUP. Hasil: daftar kalimat; kosong = siap.
@@ -185,6 +232,10 @@
         return e;
     }
 
+    // Kekurangan yang diisi di baris atau rincian paket; sisanya dijawab di isian bersama.
+    const KURANG_PAKET = /^(nama paket|volume|uraian|spesifikasi|jenis pengadaan|metode pemilihan|alasan bukan usaha kecil)/;
+    const pisahKurang = (f) => { const k = kurangnya(f); return { paket: k.filter(x => KURANG_PAKET.test(x)), bersama: k.filter(x => !KURANG_PAKET.test(x)) }; };
+
     // Kenapa paket ini tidak bisa dibuat dari sini ('' = bisa).
     function halangan(u, f) {
         const s = f.sumberDana[0];
@@ -212,7 +263,7 @@
     }
 
     async function buatPaket(u, f, ev) {
-        const belum = (m) => Object.assign(new Error(m), { pasti: true });
+        const belum = (m) => Object.assign(new Error(m), { pasti: true, umum: true });     // umum: bukan salah paketnya
         const kurang = kurangnya(f);
         if (kurang.length) throw belum('Lengkapi dulu: ' + kurang.join(', ') + '.');
         const h = halangan(u, f);

@@ -66,11 +66,11 @@
         } catch (e) {
             throw new Error('Tidak tersambung ke SiRUP (' + e.message + '). Status penyimpanan tidak diketahui: periksa di SiRUP sebelum mengulang.');
         }
-        if (res.status === 401 || res.status === 403) throw tolak(ERR_SESSION);
+        if (res.status === 401 || res.status === 403) throw Object.assign(tolak(ERR_SESSION), { umum: true });
         // Mutasi tidak pernah diulang otomatis; 429 ditolak sebelum diproses SiRUP.
         if (res.status === 429) {
             catat429(res);
-            throw tolak('Belum tersimpan: SiRUP sedang membatasi jumlah permintaan (HTTP 429). Tunggu satu-dua menit, lalu tekan Simpan ke SiRUP lagi.');
+            throw Object.assign(tolak('Belum tersimpan: SiRUP sedang membatasi jumlah permintaan (HTTP 429). Tunggu satu-dua menit, lalu tekan Simpan ke SiRUP lagi.'), { umum: true });
         }
         const text = await res.text();
         let json;

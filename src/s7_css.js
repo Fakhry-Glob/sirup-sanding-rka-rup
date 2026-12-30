@@ -2265,7 +2265,7 @@
 #srx-ws .srx-sheet .nw-table td { text-align: left; vertical-align: top; }
 #srx-ws .srx-sheet .nw-table th:nth-child(3),
 #srx-ws .srx-sheet .nw-table .nw-r td:nth-child(3) { text-align: right; }
-#srx-ws .srx-sheet .nw-table td.nm { white-space: normal; min-width: 260px; }
+#srx-ws .srx-sheet .nw-table td.nm { white-space: normal; min-width: 220px; }
 #srx-ws .srx-sheet .nw-table td.nm b { font-weight: 600; }
 #srx-ws .srx-sheet .nw-table tr.is-on td { background: var(--blue-pale); border-bottom-color: transparent; }
 #srx-ws .srx-sheet .nw-table tr.is-cari td:first-child { box-shadow: inset 3px 0 0 var(--blue); }
@@ -2308,10 +2308,48 @@
 #srx-ws .srx-sheet .nw-isi .sy-note { margin: 8px 0 0; }
 #srx-ws .srx-sheet .nw-kaki { align-items: center; }
 #srx-ws .srx-sheet .nw-kurang { color: var(--muted); }
+#srx-ws .srx-sheet .nw-tanpainduk { flex-basis: 100%; margin: 4px 0 0; }
 #srx-ws .srx-sheet .nw-kurang.bad { color: var(--bad); }
 #srx-ws .srx-sheet .nw-yakin { border-collapse: collapse; }
 #srx-ws .srx-sheet .nw-yakin th { padding: 3px 14px 3px 0; border: 0; background: none; color: var(--muted); font-weight: 600; white-space: nowrap; }
 #srx-ws .srx-sheet .nw-yakin td { padding: 3px 0; border: 0; white-space: normal; }
+#srx-ws .srx-sheet .nw-sama { margin: 10px 0 12px; border: 1px solid #cfd9e6; border-radius: 10px; background: #f7f9fc; }
+#srx-ws .srx-sheet .nw-sama-k { display: flex; align-items: center; gap: 4px 12px; min-width: 0; padding-right: 14px; }
+#srx-ws .srx-sheet .nw-lipat { flex: none; padding: 9px 4px 9px 14px; border: 0; background: none; color: inherit; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+#srx-ws .srx-sheet .nw-lipat::before { content: '▸'; display: inline-block; width: 18px; color: var(--blue); font-size: 16px; line-height: 1; }
+#srx-ws .srx-sheet .nw-lipat[aria-expanded="true"]::before { content: '▾'; }
+#srx-ws .srx-sheet .nw-lipat:hover { text-decoration: underline; }
+#srx-ws .srx-sheet .nw-lipat:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; border-radius: 8px; }
+#srx-ws .srx-sheet .nw-sama [data-nw-samastat] { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#srx-ws .srx-sheet .nw-sama.is-buka [data-nw-samastat] { white-space: normal; }
+#srx-ws .srx-sheet .nw-lipat2 { flex: none; }
+#srx-ws .srx-sheet .nw-ringkas { margin-left: 8px; color: var(--muted); }
+#srx-ws .srx-sheet .nw-sama fieldset { min-width: 0; margin: 0; padding: 0 14px 12px; border: 0; }
+#srx-ws .srx-sheet .nw-sama fieldset[hidden] { display: none; }
+#srx-ws .srx-sheet .nw-sama .nw-ket { margin: 0 0 8px; }
+#srx-ws .srx-sheet .nw-siap { color: #1a6b3a; font-weight: 600; }
+#srx-ws .srx-sheet .nw-stat { margin-top: 3px; font-size: 12px; }
+#srx-ws .srx-sheet .nw-nama { display: flex; align-items: flex-start; gap: 7px; cursor: pointer; }
+#srx-ws .srx-sheet .nw-nama input { flex: none; margin: 2px 0 0; }
+#srx-ws .srx-sheet .nw-nama ~ .nw-ket,
+#srx-ws .srx-sheet .nw-nama ~ .nw-stat { margin-left: 20px; }
+#srx-ws .srx-sheet .nw-atas { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin: 10px 0 6px; }
+#srx-ws .srx-sheet .nw-jalan { position: sticky; top: -12px; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#srx-ws .srx-sheet .nw-beda { color: var(--warn); }
+#srx-ws .srx-sheet .nw-pecah .nw-ket,
+#srx-ws .srx-sheet .nw-pecah .nw-tahan { margin-left: 20px; }
+#srx-ws .srx-sheet .nw-pecah tr.is-on td { background: var(--blue-pale); }
+#srx-ws .srx-sheet .nw-massal { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 8px 0; }
+#srx-ws .srx-sheet .nw-massal .nw-ket { margin: 0 0 0 8px; }
+#srx-ws .srx-sheet .nw-massal select,
+#srx-ws .srx-sheet .nw-table [data-tag] { padding: 5px 6px; border: 1px solid #b9c6d6; border-radius: 6px; background: #fff; color: inherit; font: inherit; }
+#srx-ws .srx-sheet .nw-table [data-tag="jenis"] { width: 128px; }
+#srx-ws .srx-sheet .nw-table [data-tag="metode"] { width: 158px; }
+#srx-ws .srx-sheet .nw-massal select:focus-visible,
+#srx-ws .srx-sheet .nw-table [data-tag]:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+#srx-ws .srx-sheet .nw-aksi { white-space: nowrap; }
+#srx-ws .srx-sheet .nw-aksi .srx-act { display: block; width: 100%; margin: 0 0 4px; text-align: center; }
+#srx-ws .srx-sheet .nw-khusus .nw-grid { margin-top: 8px; }
 #srx-ws .srx-sheet .nw-cek li { margin-bottom: 5px; }
 #srx-ws .srx-sheet .nw-cek ul { max-height: 260px; }
 #srx-ws .srx-sheet .nw-judul { margin: 0 0 4px; font-size: 14px; font-weight: 600; }

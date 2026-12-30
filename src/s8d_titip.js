@@ -9,7 +9,7 @@
 
     function nwSiapTitip() {
         const n = sync.nw;
-        return n && n.hasil ? n.hasil.usulan.filter(u => { const f = sync.nwIsi.get(u.id); return f && !kurangnya(f).length && !halangan(u, f); }) : [];
+        return n && n.hasil ? n.hasil.usulan.filter(u => { const f = sync.nwIsi.get(u.id); return f && !nwTahan(u) && !kurangnya(f).length && !halangan(u, f); }) : [];
     }
 
     function unduhTitipan() {
@@ -71,7 +71,7 @@
     }
 
     function isianTitipan(u, x, acuan) {
-        const f = isianBaru(u, acuan, { id: 'berkas KPA', lokasi: [], anggaran: [] }, JADWAL_KOSONG());
+        const f = isianBaru(u, acuan);
         const ada = (list, v) => (list.some(q => q.id === String(v)) ? String(v) : '');
         TITIP_TEKS.forEach(k => { if (typeof x[k] === 'string') f[k] = x[k].slice(0, 4000); });
         TITIP_TANDA.forEach(k => { if (typeof x[k] === 'boolean') f[k] = x[k]; });
@@ -82,7 +82,13 @@
         f.sumberDana[0].komponen = ada(komponenBaru(acuan, u.key).opsi || [], x.komponen) || f.sumberDana[0].komponen;
         const w = (q) => (q && /^\d{1,9}$/.test(String(q.id)) ? { id: String(q.id), name: String(q.name || '').slice(0, 100) } : null);
         const prov = w(x.lokasi && x.lokasi.provinsi), kab = w(x.lokasi && x.lokasi.kabupaten);
-        f.lokasiPekerjaan = prov && kab ? [{ provinsi: prov, kabupaten: kab, detailLokasi: String(x.lokasi.detailLokasi || '').slice(0, MAKS_TEKS) }] : [];
+        if (prov && kab) { pasangLokasi(f, { provinsi: prov, kabupaten: kab, detailLokasi: String(x.lokasi.detailLokasi || '').slice(0, MAKS_TEKS) }); f._ubah.add('lokasi'); }
+        // Yang sudah diisi KPA tidak ditimpa isian bersama; yang kosong mengikutinya.
+        JADWAL.forEach(([k]) => { if (f[k].awal || f[k].akhir) f._ubah.add(k); });
+        if (f.sumberDana[0].asalDana) f._ubah.add('asalDana');
+        if (f.sumberDana[0].komponen) f._ubah.add('komponen');
+        if (f.alasanMenggunakanAturanPbjp) f._ubah.add('alasanMenggunakanAturanPbjp');
+        ikutBersama(u, f, acuan, sync.nwSama);
         f._berkas = true;
         return f;
     }
